@@ -109,8 +109,7 @@ python3 -m http.server -d docs 8000
 │   ├── docker/                Dockerfile（nvidia/cuda:12.4 基础镜像）
 │   ├── setup_colab.ipynb      Google Colab 一键运行模板
 │   ├── run_chapter.sh         编译并跑某章全部示例
-│   ├── bench.sh               性能对照 + nsys/ncu 调用示例
-│   └── profile_llm.sh         工业 profiling 采集封装（元数据 + nsys/ncu）
+│   └── bench.sh               性能对照 + nsys/ncu 调用示例
 ├── code/
 │   ├── common/                公用：错误检查、计时、CPU 参考、Tensor 封装
 │   ├── ch01_intro/ ... ch15_profiling/
@@ -126,7 +125,7 @@ python3 -m http.server -d docs 8000
 │   ├── ch01-intro/ ... ch15-profiling/
 │   └── glossary.html          中英术语表
 ├── data/                      GPT-2 权重下载脚本
-└── reference/                 论文清单 + 外部链接 + profiling runbook
+└── reference/                 论文清单 + 外部链接
 ```
 
 ---

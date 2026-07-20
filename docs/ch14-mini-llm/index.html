@@ -26,6 +26,11 @@
     <div class="callout warn">
       <strong>⚠️ 需 GPU 验证：</strong>本章端到端正确性与性能必须在 Linux + NVIDIA GPU 上复核；尚未采集的数据统一标为 <code>TODO(on GPU)</code>。
     </div>
+    <div class="callout">
+      <strong>教学实现边界（核验：2026-07-20）：</strong>当前 capstone 是 batch=1、fp32、naive attention、
+      无 KV cache，并在每个生成 step 重算已有序列。<code>--self-test</code> 用 tiny deterministic weights
+      对拍完整单层 transformer 路径与 final logits，但不等于真实 GPT-2 权重回归，也不能替代 TensorRT-LLM、vLLM V1 或 NVIDIA Dynamo。
+    </div>
 
     <h2 data-section="goals">学习目标</h2>
     <p>完成这个 capstone 后，你应能解释 GPT-2 small 的端到端数据流、权重布局、kernel 串联方式与生成循环，并能为后续优化建立可复现基线。</p>
@@ -108,7 +113,7 @@ print(tok.decode([15496, 11, 612, 318, 1043, 257, 1810, 2950, 287]))</code></pre
 
     <h2 data-section="output">运行结果</h2>
     <p>正确运行应完成权重加载、逐层 forward、logits 计算和 token 选择，并输出可由同一 GPT-2 tokenizer 解码的 token 序列。GPU 数值结果与生成文本需在目标环境实测：<code>TODO(on GPU)</code>。</p>
-    <p>没有 GPT-2 权重时，可先运行确定性的 toy logits 对拍；它验证最终投影的非整块形状和 GPU/CPU 数值一致性，不替代完整模型逐层对拍：</p>
+    <p>没有 GPT-2 权重时，可先运行确定性的 toy transformer 对拍；它覆盖 embedding、LayerNorm、causal attention、MLP、residual、final norm 与 final logits，不替代真实权重的逐层回归：</p>
 <pre><code class="language-bash">./mini_llm --self-test --seed=1234
 # [mini_llm_self_test_final_logits] PASS ...</code></pre>
 
@@ -359,7 +364,7 @@ graph LR
     <ul>
       <li><strong>Mooncake</strong>（Moonshot AI / Kimi 2024）：业内首个生产 disaggregated 系统，KV 通过 RDMA 传输，全局 KV pool 跨节点共享</li>
       <li><strong>DistServe</strong>（OSDI 2024 论文）：理论分析 + 早期开源实现</li>
-      <li><strong>vLLM v0.7+</strong>：内置 disaggregated 路径</li>
+      <li><strong><a href="https://docs.vllm.ai/en/latest/usage/v1_guide/" target="_blank">vLLM V1</a></strong>：unified token-budget scheduler；disaggregated serving 能力按当前 feature guide 核验</li>
       <li><strong>SGLang</strong>：同样支持</li>
       <li><strong>llm-d</strong>（Red Hat / IBM 2025）：Kubernetes 原生 disaggregated 框架</li>
     </ul>
@@ -455,7 +460,7 @@ graph LR
 
     <table>
       <tr><th>方案</th><th>典型场景</th><th>2026 优势</th></tr>
-      <tr><td>vLLM v0.7+</td><td>开源主流</td><td>chunked prefill / disagg / EP / Multi-LoRA</td></tr>
+      <tr><td><a href="https://docs.vllm.ai/en/latest/usage/v1_guide/" target="_blank">vLLM V1</a></td><td>开源推理引擎</td><td>unified token-budget scheduler；feature support 以当前 V1 guide 为准</td></tr>
       <tr><td>SGLang</td><td>复杂控制流, agent</td><td>RadixAttention + 结构化生成 + 程序化 LM</td></tr>
       <tr><td>TensorRT-LLM</td><td>NVIDIA 平台极致</td><td>fp4/fp8 全栈 + Builder fuse + B200/H200</td></tr>
       <tr><td>DeepSpeed-MII</td><td>训练栈 + 推理</td><td>跟 DeepSpeed 训练绑定深</td></tr>
@@ -530,13 +535,13 @@ graph LR
 
     <p>下一步：选一个真实仓库（推荐 llama.cpp 或 vLLM）读一个 kernel 实现，对照本教程章节复盘。
        恭喜！🎉</p>
-    <h2 id="official-guide">14.10 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+    <h2 id="official-guide">14.10 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
         <p class="chapter-meta-sub">Prefill vs Decode、CUDA Graph 模板、Lazy Loading、NVTX、上线 checklist</p>
         <div class="callout research">
           <strong>本节定位</strong>：把 NVIDIA 官方
-          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
-          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
-          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
         </div>
 
     <h3>Prompt 阶段 vs Decode 阶段 — 两套 kernel mix</h3>
@@ -739,14 +744,16 @@ make ARCH=sm_80
 
     <p>PDF §5.1 Table 33（lines 751-766）只列了"哪些 dtype 支持"。这里加上吞吐数字（来自 NVIDIA 白皮书）：</p>
 
-    <table>
+    <table data-evidence="official">
+      <caption>来源：<a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide</a> 与对应架构白皮书；按 dtype 和 sparse/dense 口径读取。</caption>
       <tr><th>架构</th><th>代表</th><th>FP16/BF16 TC</th><th>TF32 TC</th><th>FP8 TC</th><th>FP4 TC</th><th>每 SM 每周期 mma 形状</th></tr>
       <tr><td>Volta (sm_70)</td><td>V100</td><td>512 ops</td><td>—</td><td>—</td><td>—</td><td>8×8×4 fp16</td></tr>
       <tr><td>Turing (sm_75)</td><td>T4</td><td>512</td><td>—</td><td>—</td><td>—</td><td>16×8×8 fp16 + INT8/4</td></tr>
       <tr><td>Ampere (sm_80)</td><td>A100</td><td>1024</td><td>512</td><td>—</td><td>—</td><td>16×8×16; <strong>引入 TF32</strong></td></tr>
       <tr><td>Ada (sm_89)</td><td>4090, L40S</td><td>1024</td><td>512</td><td>2048</td><td>—</td><td>+ FP8 E4M3/E5M2</td></tr>
       <tr><td>Hopper (sm_90)</td><td>H100/H200</td><td>2048</td><td>1024</td><td>4096</td><td>—</td><td>WGMMA 64×N×16; <strong>TMA + DSMEM + cluster</strong></td></tr>
-      <tr><td>Blackwell (sm_100)</td><td>B100/B200</td><td>4096</td><td>2048</td><td>8192</td><td>16384</td><td>+ FP6/FP4 (NVFP4); <strong>Tensor Memory</strong></td></tr>
+      <tr><td>Blackwell (sm_100)</td><td>B200 / GB200</td><td>4096</td><td>2048</td><td>8192</td><td>16384</td><td>+ FP6/FP4 (NVFP4); <strong>Tensor Memory</strong></td></tr>
+      <tr><td>Blackwell Ultra</td><td>B300 / GB300</td><td colspan="4">峰值按具体 SKU、dtype 与 sparse/dense 口径查官方规格</td><td>288 GB HBM3e；attention acceleration</td></tr>
     </table>
 
     <p><strong>用法</strong>：选模型权重精度时先反查硬件支持，再用第 15 章的 roofline 方法验证 workload 到底吃带宽还是吃算力。例如 7B 模型在 4090 上：</p>
@@ -812,7 +819,7 @@ make ARCH=sm_80
           pod 重启不重 JIT。</li>
       <li><strong>compute_XYa 架构后缀谨慎用</strong>（§5.1.2 Architecture-Specific Features）：
           <code>compute_90a</code> 编出来的 cubin <em>只</em> 在 sm_90 跑，
-          升级 H200 / B100 直接挂。生产建议 <code>compute_80 + compute_90</code> 两份 fatbin。</li>
+          升级到 B200/GB200 不能直接复用。生产应为目标架构分别生成 fatbin，并保留合适的 PTX fallback。</li>
       <li><strong>CUDA Graph 捕获前 warmup cuBLAS / cuRAND</strong>，handle 内部 lazy state
           不能在 capture 阶段触发（见 14.5.1）。</li>
     </ol>

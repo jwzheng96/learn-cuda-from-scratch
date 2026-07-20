@@ -154,7 +154,7 @@ cudaStreamSynchronize(s);</code></pre>
 
     <h2 id="checklist" data-section="checklist">自检清单</h2>
     <details><summary>Q1: 为什么 H2D 用 pageable 不能异步？</summary><p>CUDA 必须先确保 host 内存不被 OS 换出。pageable 时 driver 要 stage 复制一次，过程同步。pinned 内存本身锁定，DMA 直接读取。</p></details>
-    <details><summary>Q2: 多 stream 一定加速吗？</summary><p>不一定。如果 kernel 长 → H2D 短，重叠收益小。如果 GPU 已经 100% busy，开更多 stream 反而轮流抢占。Nsight Systems 看 timeline 才能确认。</p></details>
+    <details><summary>Q2: 多 stream 一定加速吗？</summary><p>不一定。如果 copy 相对 kernel 很短，重叠收益小；如果受限资源已饱和，更多 stream 只会竞争。用 Nsight Systems timeline 和端到端时间确认。</p></details>
     <details><summary>Q3: CUDA Graph 适合哪类工作负载？</summary><p>① 重复执行 ② 形状/参数不变 ③ kernel 很小很多。LLM decoding 完美命中。训练时形状变化大，graph 收益小。</p></details>
     <details><summary>Q4: 同一 stream 上的 kernel 会并发吗？</summary><p>不会。同 stream 严格 FIFO。要并发必须开多 stream + 显式无依赖。</p></details>
     <details><summary>Q5: <code>cudaEventRecord</code> 在 stream 上等什么？</summary><p>等该 stream 上 event 之前的所有命令完成。配 cudaEventSynchronize 或 cudaStreamWaitEvent 可做 stream-to-stream 同步（不需要 host 参与）。</p></details>
@@ -237,12 +237,13 @@ ncu --launch-count 1 --launch-skip 100 ./app</code></pre>
 
     <h3>8.8.4 必看的 10 个 ncu 指标</h3>
 
-    <table>
+    <table data-evidence="exercise">
+      <caption>练习：在目标 GPU 上测量并记录这些指标，不使用固定“正常值”。</caption>
       <tr><th>指标</th><th>含义</th><th>正常区间</th><th>异常含义</th></tr>
-      <tr><td>sm__throughput.avg.pct_of_peak_sustained_elapsed</td><td>SM 利用率</td><td>&gt;70% (compute-bound) 或 &lt;30% (mem-bound)</td><td>中间值最可疑</td></tr>
-      <tr><td>dram__throughput.avg.pct_of_peak_sustained_elapsed</td><td>HBM 利用率</td><td>&gt;80% mem-bound kernel 期望</td><td>&lt;30% + 期望 mem-bound = coalescing 差</td></tr>
+      <tr><td>sm__throughput.avg.pct_of_peak_sustained_elapsed</td><td>SM 利用率</td><td>结合 roofline 与 pipe metrics</td><td>不能单独判定 compute-bound</td></tr>
+      <tr><td>dram__throughput.avg.pct_of_peak_sustained_elapsed</td><td>HBM 利用率</td><td>结合 requested/actual bytes</td><td>低值可能来自 cache、同步或访问效率</td></tr>
       <tr><td>smsp__sass_thread_inst_executed_op_fadd_pred_on...</td><td>fp32 指令吞吐</td><td>—</td><td>跟期望 GFLOPS 对照</td></tr>
-      <tr><td>sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed</td><td>Tensor Core 活跃%</td><td>&gt;50% for fp16 GEMM</td><td>0 → 没触发 TC</td></tr>
+      <tr><td>sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed</td><td>Tensor Core 活跃度</td><td>与 SASS、dtype、shape 对照</td><td>无活动时检查是否生成 MMA 指令</td></tr>
       <tr><td>l1tex__data_bank_conflicts_pipe_lsu_mem_shared</td><td>shared bank conflict 计数</td><td>0</td><td>非 0 → 加 padding 或 swizzle</td></tr>
       <tr><td>smsp__warps_active.avg.per_cycle_active</td><td>平均活跃 warp / SM</td><td>vs max 比例 = achieved occupancy</td><td>低 → block 太小或资源占用高</td></tr>
       <tr><td>smsp__warp_issue_stalled_long_scoreboard_per_warp_active</td><td>等内存 stall</td><td>—</td><td>高 → 内存 bound</td></tr>
@@ -419,13 +420,13 @@ graph LR
 
     <p>到此<strong>阶段 B 结束</strong>。你已经具备了写高性能 kernel 的全部工具。下一章我们用这些工具一气呵成把 GEMM 推到接近硬件极限。</p>
 
-    <h2 id="official-guide">8.11 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+    <h2 id="official-guide">8.11 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
         <p class="chapter-meta-sub">PDL、Graph Lifecycle、Conditional Nodes、Stream-ordered Alloc、Green Context</p>
         <div class="callout research">
           <strong>本节定位</strong>：把 NVIDIA 官方
-          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
-          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
-          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
         </div>
 
     <h3>Stream 优先级 + Programmatic Dependent Launch (PDL，sm_90+)</h3>

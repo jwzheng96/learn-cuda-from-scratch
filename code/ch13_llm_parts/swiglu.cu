@@ -41,7 +41,7 @@ int main() {
     int block = 256, grid = (n + block - 1) / block;
     GpuTimer t; t.start();
     swiglu_kernel<<<grid, block>>>(dG.ptr, dU.ptr, dO.ptr, n);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     dO.copy_to_host(hO.data());
     report("swiglu", allclose(hO, href, 1e-4f, 1e-4f));
     std::printf("T=%d H=%d  %.3f ms\n", T, H, t.ms());

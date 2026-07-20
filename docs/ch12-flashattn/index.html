@@ -346,7 +346,9 @@ out = flex_attention(q, k, v, score_mod=alibi_score, block_mask=mask)
 
     <h3>12.10.6 Striped + Chunked + Prefill 混合调度</h3>
 
-    <p>真实 LLM 服务的最终形态（vLLM 0.6+、SGLang、TRT-LLM 都在朝这个方向）：</p>
+    <p>当前 <a href="https://docs.vllm.ai/en/latest/usage/v1_guide/" target="_blank">vLLM V1</a>
+      用 unified scheduler 在固定 token budget 下统一调度 prompt 与 output token，并由此组合 chunked prefill、
+      prefix caching 和 speculative decoding；SGLang 与 TensorRT-LLM 有各自的调度实现，不能只凭版本号假设行为相同：</p>
 
 <pre class="mermaid">
 graph TB
@@ -377,7 +379,7 @@ graph TB
       <tr><td>MLA（DeepSeek 系）</td><td>FlashMLA</td></tr>
       <tr><td>自定义 mask / score</td><td>PyTorch FlexAttention 或 Triton</td></tr>
       <tr><td>fp8 attention</td><td>FA v3 fp8 / FlashInfer fp8</td></tr>
-      <tr><td>fp4 attention（Blackwell）</td><td>等 FA v4 (2025 末) 或 CUTLASS 实现</td></tr>
+      <tr><td>Blackwell attention</td><td>FlashAttention-4（论文已发布）/ CUTLASS 4.6.1；本仓库性能 TODO(on GPU)</td></tr>
       <tr><td>1M+ context 训练</td><td>Ring Attention + NVSHMEM</td></tr>
       <tr><td>线性 / Mamba</td><td>Mamba ssm CUDA / Lightning Attention 自带 kernel</td></tr>
       <tr><td>研究新 attention</td><td>FlexAttention 原型 → Triton → ThunderKittens</td></tr>
@@ -393,22 +395,22 @@ graph TB
       <li>GQA 时 K/V head 索引算错 (n_head / n_head_kv 整除) → 输出乱</li>
       <li>sliding window + causal mask 双重判断写颠倒 → 边界 attend 错误</li>
       <li>FA v3 warp specialization 时 producer/consumer warp 数比例错 → producer 太少跑不饱 consumer</li>
-      <li>FlashInfer 配 KV layout 时 NHD vs HND 选错 → 性能 -30% 或正确性失败</li>
+      <li>FlashInfer 配 KV layout 时 NHD vs HND 选错 → 访问模式异常或正确性失败；用文档、shape assert 与 profile 定位</li>
       <li>FlexAttention score_mod 用 Python 闭包变量 → 每次 launch 都 recompile, 慢死</li>
     </ul>
 
-    <h2 id="official-guide">12.12 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+    <h2 id="official-guide">12.12 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
         <p class="chapter-meta-sub">FA v1/v2/v3 数学与 Hopper 实现、Producer-Consumer、PagedAttn</p>
         <div class="callout research">
           <strong>本节定位</strong>：把 NVIDIA 官方
-          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
-          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
-          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
         </div>
 
     <h3>FA v3 producer / consumer 完整最小骨架</h3>
 
-    <p>12.9.2 把 FA v3 描述成"4 warp 分两组 producer/consumer"——下面给出基于 PG v13.1 §4.11 (cuda::barrier + cp.async.bulk.tensor) 的最小可读骨架（约 80 行，省略 wgmma 内联汇编细节）。</p>
+    <p>12.9.2 把 FA v3 描述成"4 warp 分两组 producer/consumer"——下面给出基于 CUDA Programming Guide 13.2 的 <em>Pipelines</em> 与 <em>Asynchronous Data Copies</em> 章节（<code>cuda::barrier</code> + <code>cp.async.bulk.tensor</code>）的最小可读骨架（约 80 行，省略 wgmma 内联汇编细节）。</p>
 
     <pre><code class="language-cpp">#include &lt;cuda/barrier&gt;
     #include &lt;cuda/ptx&gt;
@@ -537,80 +539,35 @@ graph TB
     <p>实际 FA v3 源码（<code>github.com/Dao-AILab/flash-attention/csrc/flash_attn_v3</code>）还做了：epilogue overlap、async wgmma issue 提前 2 个 K/V tile、TMA store 也异步——总共 1500+ 行 PTX 内联，但骨架就是上面这 80 行。</p>
 
 
-    <h3>Blackwell FA v4 预告：cluster launch control + work stealing</h3>
+    <h3>FlashAttention-4：Blackwell 异步流水与软件调度</h3>
 
-    <p>12.9.5 提到 FA v2 在 causal + 长 context 下有"<strong>对角线 Q tile 算很多 / 第 0 Q tile 算 1 个</strong>"的负载不均。FA v2 / v3 的对策是 11.9.8 那段 atomic counter + persistent CTA。这套软件方案有两个限制：</p>
-    <ul>
-      <li>atomic 串行化，超过 ~108 SM 后开始竞争</li>
-      <li>没法做 <strong>preemption</strong>：高优先级 kernel 想抢，得等当前 FA tile 完成</li>
-    </ul>
-
-    <p>Blackwell (sm_100+) 在 PG v13.1 §4.12 引入了 <strong>cluster launch control</strong>：硬件级 work stealing + 可被抢占的 cancellable thread block。FA v4（预期 2025 末）核心改造：</p>
-
-    <pre><code class="language-cpp">#include &lt;cooperative_groups.h&gt;
-    #include &lt;cuda/ptx&gt;
-    namespace cg  = cooperative_groups;
-    namespace ptx = cuda::ptx;
-
-    __global__ void fa_v4_workstealing(...)
-    {
-        __shared__ uint4 result;        // 取消请求结果
-        __shared__ uint64_t bar;
-        int phase = 0;
-        if (cg::thread_block::thread_rank() == 0) ptx::mbarrier_init(&amp;bar, 1);
-
-        int q_tile = blockIdx.x;
-        while (true) {
-            __syncthreads();
-            // 1) 异步请求 "取消还没启动的某个 Q tile, 把它的 index 还给我"
-            if (cg::thread_block::thread_rank() == 0) {
-                ptx::fence_proxy_async_generic_sync_restrict(
-                    ptx::sem_acquire, ptx::space_cluster, ptx::scope_cluster);
-                cg::invoke_one(cg::coalesced_threads(),
-                    [&amp;]() { ptx::clusterlaunchcontrol_try_cancel(&amp;result, &amp;bar); });
-                ptx::mbarrier_arrive_expect_tx(
-                    ptx::sem_relaxed, ptx::scope_cta, ptx::space_shared,
-                    &amp;bar, sizeof(uint4));
-            }
-
-            // 2) 同时算当前 Q tile (跟取消请求重叠!)
-            compute_fa_q_tile(q_tile);
-
-            // 3) 等取消结果
-            while (!ptx::mbarrier_try_wait_parity(
-                      ptx::sem_acquire, ptx::scope_cta, &amp;bar, phase)) {}
-            phase ^= 1;
-
-            bool stolen = ptx::clusterlaunchcontrol_query_cancel_is_canceled(result);
-            if (!stolen) break;                                     // 队列空, 退出
-            q_tile = ptx::clusterlaunchcontrol_query_cancel_get_first_ctaid_x&lt;int&gt;(result);
-            ptx::fence_proxy_async_generic_sync_restrict(
-                ptx::sem_release, ptx::space_shared, ptx::scope_cluster);
-        }
-    }
-    </code></pre>
+    <p>
+      <a href="https://arxiv.org/abs/2603.05451" target="_blank">FlashAttention-4 论文</a>
+      已于 2026 年 3 月公开，不再是预告或 RFC。论文针对 Blackwell 中 Tensor Core 吞吐增长快于
+      shared-memory bandwidth 与 exponential units 的非对称扩展，联合调整算法和 kernel pipeline。
+    </p>
 
     <table>
-      <tr><th></th><th>FA v2/v3 (atomic + persistent)</th><th>FA v4 (cluster launch control)</th></tr>
-      <tr><td>负载均衡</td><td>软件 atomic, &gt;108 SM 竞争</td><td>硬件 work stealing, 0 竞争</td></tr>
-      <tr><td>Preemption</td><td>不支持</td><td>高优先级 kernel 可直接抢, 见 PG §4.12 表格</td></tr>
-      <tr><td>取消结果重叠计算</td><td>否</td><td>是 (异步 request + 当前 tile 同时算)</td></tr>
-      <tr><td>收益验证 (causal, T=32K)</td><td>baseline</td><td>TODO(on GPU)</td></tr>
+      <tr><th>论文中的机制</th><th>要解决的问题</th><th>CUDA/CuTe 知识连接</th></tr>
+      <tr><td>fully asynchronous MMA + larger tiles</td><td>让 Tensor Core 流水保持忙碌</td><td>TCGEN05、producer/consumer pipeline</td></tr>
+      <tr><td>software-emulated exponential + conditional rescaling</td><td>降低非 matmul softmax 开销</td><td>online softmax 状态更新</td></tr>
+      <tr><td>Tensor Memory (TMEM)</td><td>降低 accumulator 对 register/shared memory 的压力</td><td>TMEM load/store 与 accumulator layout</td></tr>
+      <tr><td>2-CTA MMA（backward）</td><td>减少 shared-memory traffic 与 atomic adds</td><td>cluster 协作与 2-CTA 数据分工</td></tr>
+      <tr><td>CuTe DSL 实现</td><td>表达 Blackwell pipeline 与 layout</td><td>区别于仍并存的 CUTLASS C++ template API</td></tr>
     </table>
 
-    <div class="callout danger">
-      <strong>PG §4.12.1.2 警告：</strong>
-      <code>clusterlaunchcontrol_try_cancel</code> 如果<em>已观察到</em>一次失败再发新请求是 UB。所以上面的 while-loop 必须严格按 "request → compute → wait → query" 顺序；不能在 query 后再补一次 request 又 query。生产代码要把这套包成 RAII 防呆。
+    <div class="callout warn">
+      <strong>⚠️ 需 Blackwell GPU 验证：</strong>论文中的数字属于论文指定的 B200、BF16、shape 与软件栈，
+      不能直接当作本仓库 kernel 的结果。本教程的 FA4 性能数据保持 <code>TODO(on GPU)</code>，直到在
+      B200/B300 上记录硬件、CUDA/CUTLASS 版本、命令、shape 和结果 artifact。
     </div>
-
-    <p>对 LLM 推理的实际影响：长 reasoning 输出会放大 causal tile 的负载不均。FA v4 + 硬件 work stealing 的价值在于把这个 imbalance 在 SM 间分散；是否改善 tail latency 要看 SM idle、CTA cancel 数和端到端 p99。</p>
 
 
     <h3>Paged + TMA：FlashInfer 在 Hopper 上的 KV indirection 新方案</h3>
 
     <p>12.9.4 给的 PagedAttention indirection 写法（每 token 算 <code>block_id = block_table[t / B]</code>）在 Ampere/Hopper 都能跑，但 <strong>没法配 TMA</strong>——TMA 要求一整个 64×64 tile 在 global 是连续的，paged KV 偏偏是分散的。</p>
 
-    <p>FlashInfer 2024 末的方案：用 PG v13.1 §4.11.2.2.2 的 <strong>device-side tensor map modification</strong>，让 kernel 内部按需修改 TMA descriptor 的 <code>global_address</code> 字段：</p>
+    <p>FlashInfer 2024 末的方案：使用 CUDA Programming Guide 13.2 <em>Asynchronous Data Copies / Tensor Maps</em> 中的 <strong>device-side tensor map modification</strong>，让 kernel 内部按需修改 TMA descriptor 的 <code>global_address</code> 字段：</p>
 
     <pre><code class="language-cpp">// nvcc -arch sm_90a   (仅 Hopper+)
     #include &lt;cuda/ptx&gt;
@@ -649,7 +606,7 @@ graph TB
     </code></pre>
 
     <div class="callout warn">
-      <strong>三条 PG v13.1 §4.11.2.2 死规则：</strong>
+      <strong>CUDA Programming Guide 13.2《Asynchronous Data Copies / Tensor Maps》的三条约束：</strong>
       <ol>
         <li>device 端只能修改 <strong>tiled-type</strong> tensor map（其他类型只能 host 端 encode）。</li>
         <li>修改必须在 shared memory 里做（不能直接改 global 上的 tensor map）。</li>
@@ -680,81 +637,14 @@ graph TB
     <p>这套机制也解释了为什么 MLA 的 c_kv tile 更适合 TMA：tile 更宽时，单次搬运的事务字节更大，固定开销更容易被摊薄。真实带宽利用率仍然需要 profile。</p>
 
 
-    <h3>Sliding window 在 cluster launch control 下的硬件级跳过</h3>
+    <h3>Cluster Launch Control：独立的 Blackwell 调度原语</h3>
 
-    <p>12.9.5 的 sliding window 实现用 <code>continue</code> 跳过 out-of-window tile，但 block 已经被调度上 SM、shared memory 已分配、Q tile 已加载——只是<strong>不做计算</strong>。对 W=4K、T=128K 的 long context，~97% 的 (Q, K/V) tile 组合是 out-of-window，浪费在 launch + idle 上的成本不可忽略。</p>
-
-    <p>PG v13.1 §4.12 的 cluster launch control 提供"在 block 进入计算前主动取消自己"的能力：</p>
-
-    <pre><code class="language-cpp">// FA v4 sliding window 风格 (Blackwell sm_100+)
-    __global__ void fa_sliding_window_workstealing(
-        const __half* Q, const __half* K, const __half* V, __half* O,
-        int T, int W, float scale)
-    {
-        namespace cg  = cooperative_groups;
-        namespace ptx = cuda::ptx;
-
-        __shared__ uint4 result;
-        __shared__ uint64_t bar;
-        int phase = 0;
-        if (cg::thread_block::thread_rank() == 0) ptx::mbarrier_init(&amp;bar, 1);
-
-        int q_tile = blockIdx.x;
-        int kv_tile = blockIdx.y;
-
-        while (true) {
-            __syncthreads();
-            // 1) 算 sliding window 是否覆盖
-            int q_lo = q_tile * Br, q_hi = q_lo + Br;
-            int k_lo = kv_tile * Bc, k_hi = k_lo + Bc;
-            bool in_window = (k_hi &gt; max(0, q_lo - W + 1)) &amp;&amp; (k_lo &lt; q_hi);
-
-            if (!in_window) {
-                // 2) 这个 (q_tile, kv_tile) 不用算 → 主动让出, 抢别的 tile
-                if (cg::thread_block::thread_rank() == 0) {
-                    cg::invoke_one(cg::coalesced_threads(),
-                        [&amp;]() { ptx::clusterlaunchcontrol_try_cancel(&amp;result, &amp;bar); });
-                    ptx::mbarrier_arrive_expect_tx(
-                        ptx::sem_relaxed, ptx::scope_cta, ptx::space_shared,
-                        &amp;bar, sizeof(uint4));
-                }
-                while (!ptx::mbarrier_try_wait_parity(
-                          ptx::sem_acquire, ptx::scope_cta, &amp;bar, phase)) {}
-                phase ^= 1;
-
-                bool stolen = ptx::clusterlaunchcontrol_query_cancel_is_canceled(result);
-                if (!stolen) return;       // 全队列扫完仍是 out-of-window, 退出
-                q_tile  = ptx::clusterlaunchcontrol_query_cancel_get_first_ctaid_x&lt;int&gt;(result);
-                kv_tile = ptx::clusterlaunchcontrol_query_cancel_get_first_ctaid_y&lt;int&gt;(result);
-                continue;
-            }
-
-            // 3) in_window — 正常 FA 计算
-            fa_compute_tile(q_tile, kv_tile, ...);
-            break;          // 此 SM 这次只算一个 in-window tile, 下次 launch 由 scheduler 决定
-        }
-    }
-    </code></pre>
-
-    <div class="callout tip">
-      <strong>与软件 skip (12.9.5) 的对比：</strong>
-      <ul>
-        <li>软件 skip：~97% block 被调度上 SM、加载 Q、判 if、退出，每次仍消耗 launch + L1 cache pollution。</li>
-        <li>硬件 cancel：~97% block 在被调度前已被 cancel 重指派到 in-window tile，<strong>SM idle 几乎归零</strong>。</li>
-      </ul>
-      对 T=128K、W=4K 这类长上下文滑窗场景，应记录软件 skip 与硬件 cancel 的被调度 block 数、取消 block 数、SM idle 和单 step 时间。
-    </div>
-
-    <table>
-      <tr><th>attention 变体</th><th>软件 skip 占比</th><th>FA v4 cancel 收益</th></tr>
-      <tr><td>Dense (无 mask)</td><td>0%</td><td>TODO(on GPU)</td></tr>
-      <tr><td>Causal</td><td>按 tile 位置变化</td><td>TODO(on GPU)</td></tr>
-      <tr><td>Sliding window W=4K, T=32K</td><td>按 <code>1 - W/T</code> 估算</td><td>TODO(on GPU)</td></tr>
-      <tr><td>Sliding window W=4K, T=128K</td><td>按 <code>1 - W/T</code> 估算</td><td>TODO(on GPU)</td></tr>
-      <tr><td>NSA / MoBA (top-k 块)</td><td>取决于 top-k 块数</td><td>TODO(on GPU)</td></tr>
-    </table>
-
-    <p>这是为什么 12.10.7 把 sparse / sliding window attention 单独标"等 FA v4 或自己写"——硬件原语刚出，主流库还没适配，自己写就有窗口。学完本节你已经看懂这套硬件原语的"为什么"，下一步去读 FA v4 RFC (<code>github.com/Dao-AILab/flash-attention/issues</code> 跟踪) 应该不会再被生词卡住。</p>
+    <p>
+      CUDA Programming Guide 13.2 的 <em>Work Stealing with Cluster Launch Control</em>
+      介绍了 cancellable thread block 和 work stealing。它适合单独学习与测量，但不是
+      FlashAttention-4 论文所列机制的替代描述。本仓库不把未经 B200/B300 验证的
+      sliding-window cancel 示例标成 FA4 实现；相关收益统一保留为 <code>TODO(on GPU)</code>。
+    </p>
 
     <h2 id="next" data-section="next">下一章导览</h2>
     <p>第 13 章补齐 RoPE、SwiGLU、KV cache 与 sampling，为完整推理循环准备最后一组零件。</p>

@@ -83,7 +83,7 @@ int main() {
     constexpr int BLOCK = 256;
     GpuTimer t; t.start();
     online_softmax_row<BLOCK><<<rows, BLOCK>>>(dx.ptr, dy.ptr, rows, cols);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     dy.copy_to_host(hy.data());
     cpu_ref::softmax_lastdim(hx.data(), href.data(), rows, cols);
     report("online_softmax", allclose(hy, href, 1e-5f, 1e-5f));

@@ -16,6 +16,7 @@
 - **FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness** — Tri Dao et al. 2022
 - **FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning** — Tri Dao 2023
 - **FlashAttention-3** — Shah et al. 2024（Hopper / fp8）
+- **FlashAttention-4: Algorithm and Kernel Pipelining Co-Design for Asymmetric Hardware Scaling** — Zadouri et al. 2026（Blackwell / CuTe DSL / TMEM / 2-CTA MMA），[arXiv:2603.05451](https://arxiv.org/abs/2603.05451)
 
 ## 推理系统
 - **Efficient Memory Management for Large Language Model Serving with PagedAttention** — vLLM, Kwon et al. 2023

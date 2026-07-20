@@ -194,7 +194,7 @@ blockIdx │ ...                                │   ← y=1 的两个 block
 int row = blockIdx.y * blockDim.y + threadIdx.y;   // 全局 y 坐标 ∈ [0, M)</code></pre>
 
     <div class="callout">
-      <strong>⚠️ x ↔ col、y ↔ row 是 CUDA 的约定。</strong>看似随意，实则关乎性能：warp 是按 <code>threadIdx.x</code> 变化最快的方式打包 32 个 lane 的。让 <code>.x</code> 走 col → 同一 warp 内 32 个 lane 访问<strong>同一行的相邻 32 列</strong> → 内存连续 → coalesced。反过来让 <code>.x</code> 走 row 会让 warp 跳着访问，性能掉 10× 以上（第 5 章细讲）。
+      <strong>⚠️ x ↔ col、y ↔ row 会影响访存。</strong>warp 按 <code>threadIdx.x</code> 变化最快的方式打包 lane。让 <code>.x</code> 走 col，可让同一 warp 访问同一行的相邻列；反过来通常会产生更多 memory transactions。实际代价在第 5 章测量。
     </div>
 
     <h3>3.2.5 (row, col) → 一维内存索引</h3>
@@ -368,7 +368,7 @@ mat_add_2d&lt;&lt;&lt;grid, block&gt;&gt;&gt;(A, B, C, M, N);</code></pre>
 
     <h2 id="checklist" data-section="checklist">自检清单</h2>
     <details><summary>Q1: 为什么不直接用 N 个 block，每 block 1 个 thread？</summary>
-      <p>warp 必须 32 个 thread 才能填满一次发射。1 thread / block 浪费 31/32 = 97% 的算力，性能崩塌。</p>
+      <p>warp 以 32 lane 为调度单位。每个 block 只有 1 个 thread 时，其余 lane 不执行有效工作，还会放大 block 调度开销。</p>
     </details>
     <details><summary>Q2: 2D block 用 8×32 还是 32×8？</summary>
       <p>取决于你想让 warp 内的 32 个线程在哪个维度上连续。row-major 数据用 32×8（x = 32 → 列连续）才能 coalesce。</p>
@@ -432,7 +432,7 @@ __launch_bounds__(256, 4)              // 256 thread/block, 想驻留 4 block/SM
 void my_kernel(...) { ... }</code></pre>
 
     <p>编译器据此分配寄存器（256×4 = 1024 thread/SM → 每 thread 最多 64 reg @A100）。
-       如果你的 kernel 用得太多触发 spill 到 local mem，<strong>不加这个 hint 性能可能掉 30%</strong>。生产 kernel 几乎都加。</p>
+       如果实际资源使用超过约束，编译器可能 spill 到 local memory。应比较 ptxas resource report、spill counters 与 kernel 时间，再决定是否添加或调整这个 hint。</p>
 
     <h3>3.8.3 batched indexing（4D+）：LLM 张量布局基本功</h3>
 
@@ -498,14 +498,14 @@ if (t &lt; T) out[t] = compute(...);
 新 (sm_90+):           grid &gt; cluster &gt; block &gt; warp &gt; thread
 </pre>
 
-    <p>cluster 是<strong>2-16 个 block 的组合</strong>，强制调度到同一 GPC（Graphics Processing Cluster，A100 有 7 个 GPC，H100 有 8 个）。cluster 内的 block 之间可以：</p>
+    <p>在 Hopper 上，cluster 最多由 <strong>8 个 block</strong> 组成，并调度到具备 cluster 协作能力的硬件范围内。cluster 内的 block 之间可以：</p>
     <ul>
       <li><strong>共享 shared memory</strong>（distributed shared memory, DSMEM）</li>
       <li><strong>用 mbarrier 同步</strong>（fine-grained barrier）</li>
       <li><strong>互相用 cluster atomic</strong></li>
     </ul>
 
-    <p>本质：<strong>把"shared memory 共享"的边界从 1 个 block 扩到 8-16 个 block</strong>。可用 shared 总量从 228 KB 单 SM 升到 ~2 MB（H100）。</p>
+    <p>本质：把 shared-memory 协作边界从单个 block 扩到最多 8 个 block；可用总量还受每个 block 的动态 shared 配置、occupancy 与实现限制，不能简单按上限相乘承诺容量。</p>
 
     <h3>3.9.2 启动 cluster 的代码</h3>
 
@@ -536,11 +536,11 @@ cudaLaunchKernelEx(&amp;config, my_kernel, args...);</code></pre>
 
     <h3>3.9.3 为什么 cluster 对 LLM 重要</h3>
 
-    <p>FlashAttention v3 / FlashMLA / FlashInfer 等新一代 attention kernel 都用 cluster：</p>
+    <p>部分 FlashAttention、FlashMLA 与 FlashInfer kernel 会用 cluster；是否采用取决于具体架构、tile 与调度实现：</p>
     <ul>
       <li><strong>Producer-Consumer warp specialization</strong>：cluster 内 1 个 block 做 load（producer），另几个 block 做 compute（consumer），通过 DSMEM 传递</li>
       <li><strong>大 tile 突破 shared 上限</strong>：单 block shared 限 228 KB；cluster 4 block 可用 ~900 KB → 装得下 128×128 fp16 tile 三阶段流水</li>
-      <li><strong>同步开销低</strong>：cluster.sync() 比 grid sync 快几个数量级</li>
+      <li><strong>同步范围更局部</strong>：cluster.sync() 只协调 cluster 内 block；与其他同步方案的开销需实测</li>
     </ul>
 
     <h3>3.9.4 Blackwell 的进一步演进</h3>
@@ -557,11 +557,11 @@ cudaLaunchKernelEx(&amp;config, my_kernel, args...);</code></pre>
     <table>
       <tr><th>场景</th><th>用 cluster?</th></tr>
       <tr><td>普通 element-wise / GEMV</td><td>不需要</td></tr>
-      <tr><td>普通 GEMM（M, N 都大）</td><td>可选，收益 5-15%</td></tr>
-      <tr><td>FlashAttention v3+（H100）</td><td><strong>必须</strong>，warp specialization 需要</td></tr>
+      <tr><td>普通 GEMM（M, N 都大）</td><td>可选；按 cluster size、tile 与 occupancy 测量</td></tr>
+      <tr><td>FlashAttention v3+（H100）</td><td>可选；warp specialization 也可在单 CTA 内实现</td></tr>
       <tr><td>长 context（T &gt; 32K）</td><td>推荐，DSMEM 让 tile 更大</td></tr>
-      <tr><td>FA v4 / FlashMLA</td><td><strong>必须</strong></td></tr>
-      <tr><td>fp4 GEMM (Blackwell)</td><td><strong>必须</strong>，2-CTA MMA 强制 cluster</td></tr>
+      <tr><td>FA v4 / FlashMLA</td><td>按实现选择；需要跨 CTA 协作时使用</td></tr>
+      <tr><td>fp4 GEMM (Blackwell)</td><td>可选；2-CTA MMA 路径需要 cluster，也存在非 2-CTA 路径</td></tr>
     </table>
 
     <h3>3.9.6 线程层级速查（2026 版）</h3>
@@ -592,13 +592,13 @@ cudaLaunchKernelEx(&amp;config, my_kernel, args...);</code></pre>
       <li>2D 索引 row/col 写反 → 性能正确但 cache miss 飙升（下章细讲）</li>
     </ul>
 
-    <h2 id="official-guide">3.11 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+    <h2 id="official-guide">3.11 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
         <p class="chapter-meta-sub">调度、Thread Block Cluster、Bounds 与 Linearization</p>
         <div class="callout research">
           <strong>本节定位</strong>：把 NVIDIA 官方
-          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
-          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
-          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
         </div>
 
     <h3 id="block-sched">Thread Block 怎么落到 SM 上</h3>
@@ -681,7 +681,7 @@ cudaLaunchKernelEx(&amp;config, my_kernel, args...);</code></pre>
     printf("Optimal block size: %d\n", best_block);</code></pre>
 
     <div class="callout tip">
-      <strong>occupancy 不是越高越好</strong>。100% occupancy 意味着每 thread 寄存器很少 → 编译器可能被迫 spill 到 local memory → 性能反而差。经验：50-75% occupancy + 富裕的寄存器 经常比 100% occupancy 更快。第 5、8 章会用 Nsight 实测验证。
+      <strong>occupancy 不是越高越好</strong>。压低每 thread 的寄存器预算可能触发 spill；较低 occupancy 也可能借助 ILP 与数据复用获益。第 5、8 章用 Nsight 同时看 occupancy、spill、stall 与时间。
     </div>
 
     <h4>"罕见情况"：CUDA Dynamic Parallelism 下 block 可被换出</h4>
@@ -791,14 +791,14 @@ cudaLaunchKernelEx(&amp;config, my_kernel, args...);</code></pre>
             atomicAdd(&amp;my_bins[i], smem[i]);
     }</code></pre>
 
-    <p>这段代码（PDF Sec 2.2.3.8 节简化版）展示了 cluster 的核心价值：<strong>把 shared memory 共享范围从 1 个 block（~228 KB）扩到 2-8 个 block（~1.8 MB）</strong>。直方图 bin 数巨大装不进单 block shared 时，cluster 让 atomic 仍能在 shared 上做（比 global atomic 快 100×+）。</p>
+    <p>这段代码（PDF Sec 2.2.3.8 节简化版）展示了 cluster 的核心价值：把 shared-memory 协作范围从单个 block 扩到多个 block。直方图 bin 装不进单 block shared 时，可实验 DSMEM atomic，并与 global atomic 在同一硬件上比较。</p>
 
     <h4>什么时候用 cluster</h4>
 
     <table>
       <tr><th>场景</th><th>用 cluster?</th><th>为什么</th></tr>
       <tr><td>vec_add、element-wise</td><td>不用</td><td>无 block 间通信需求</td></tr>
-      <tr><td>普通 GEMM</td><td>可选</td><td>大 tile 时收益 5-15%</td></tr>
+      <tr><td>普通 GEMM</td><td>可选</td><td>大 tile 时按 DSMEM traffic 与时间验证</td></tr>
       <tr><td>histogram (大 bin)</td><td><strong>推荐</strong></td><td>用 DSMEM 避免 global atomic</td></tr>
       <tr><td>FlashAttention v3+ on H100</td><td><strong>必须</strong></td><td>warp specialization 需要 cluster 同步</td></tr>
       <tr><td>2-CTA MMA on Blackwell</td><td><strong>必须</strong></td><td>硬件指令要求</td></tr>
@@ -888,7 +888,7 @@ cudaLaunchKernelEx(&amp;config, my_kernel, args...);</code></pre>
         if (i &lt; n) c[i] = a[i] + b[i];
     }</code></pre>
 
-    <p>对 vec_add 性能差异不大，但<strong>对 matmul 和 attention 等多输入 kernel 经常能提速 5-15%</strong>。本教程 ch05 起标配。也可以全 kernel 走 <code>nvcc -restrict</code> 编译标志。</p>
+    <p><code>__restrict__</code> 可帮助编译器排除 alias 并做更积极的 load reuse，但收益依赖 kernel。只在调用方确实满足不别名契约时使用，并通过 SASS/load count 与计时验证。</p>
 
     <div class="callout warn">
       <code>__restrict__</code> 是<strong>程序员的承诺</strong>，编译器不检查。如果你撒谎（两个指针实际指向重叠内存），结果未定义。本教程的 vec_add 不会重叠所以安全；alias 场景（如 in-place reduce）<strong>绝对不要</strong>加 restrict。
@@ -952,7 +952,7 @@ cudaLaunchKernelEx(&amp;config, my_kernel, args...);</code></pre>
 
     <h4>Link-Time Optimization (LTO) 弥补 separate compilation 的性能损失</h4>
 
-    <p>separate compilation 会让 inline 优化失效（编译器看不到跨文件的函数体）。<strong>性能损失通常 5-20%</strong>。开 LTO 找回大部分：</p>
+    <p>separate compilation 可能限制跨 translation unit 的 inline 与优化。需要比较相同代码的普通链接和 LTO build，再决定编译时间与运行时收益是否值得：</p>
 
     <pre><code class="language-bash">nvcc -dc -dlto -arch=sm_80 definition.cu -o definition.o
     nvcc -dc -dlto -arch=sm_80 example.cu    -o example.o
@@ -1020,10 +1020,10 @@ cudaLaunchKernelEx(&amp;config, my_kernel, args...);</code></pre>
       <tr><th>block 维度</th><th>访问 <code>data[row][col]</code> 的 coalesce 情况</th></tr>
       <tr><td>(32, 8)，让 x → col</td><td>同 warp 32 thread 读 32 个相邻 col → <strong>完美 coalesce</strong></td></tr>
       <tr><td>(8, 32)，让 x → col</td><td>同 warp 横跨 4 行 → 跳着读 → <strong>4× 内存事务</strong></td></tr>
-      <tr><td>(32, 8)，但你写成 x → row, y → col</td><td>同 warp 读 32 个相邻 row（步长 = ld 列）→ <strong>32× 内存事务，性能崩</strong></td></tr>
+      <tr><td>(32, 8)，但你写成 x → row, y → col</td><td>同 warp 沿 row 跳步访问 → 每个 lane 可能落入不同 transaction</td></tr>
     </table>
 
-    <p>这就是为什么 3.2.4 节强调"x ↔ col、y ↔ row 是 CUDA 的约定"——它<strong>不是约定，是硬件性能要求</strong>。第 5 章会用 Nsight 实测对比，性能差距能到 10-30 倍。</p>
+    <p>这就是为什么 3.2.4 节强调让 <code>.x</code> 对应连续维。第 5 章会用 Nsight 对比 transaction 数、requested/actual bytes 与 kernel 时间；差异由数据类型、leading dimension、cache 和硬件共同决定。</p>
 
     <div class="callout tip">
       <strong>记忆方法</strong>：永远让 <strong>"内存中相邻的维度"</strong> 对应 <strong>"threadIdx.x"</strong>。row-major 数组里 col 最快变 → x 走 col；col-major（Fortran / cuBLAS 默认）里 row 最快变 → x 走 row。

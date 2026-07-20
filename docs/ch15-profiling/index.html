@@ -85,7 +85,7 @@ graph TD
       <strong>TTFT</strong>（time to first token，首 token 延迟）、
       <strong>TPOT</strong>（time per output token，decode 单 token 延迟）、
       <strong>tokens/s/GPU</strong>、p95/p99 latency、HBM 占用和功耗。
-      kernel 优化必须最终回到这些指标上，否则很容易把一个小 kernel 优化 2×，端到端只快 0.5%。
+      kernel 优化必须最终回到这些指标上，否则局部 kernel 的明显变化可能只带来很小的端到端收益。
     </p>
 
     <h3 id="tools">15.2 工具分层：每个工具回答一个问题</h3>
@@ -389,7 +389,7 @@ decode_kv_compact_active_kernel&lt;&lt;&lt;active, 256, smem&gt;&gt;&gt;(
     <p>
       真实引擎通常还会叠加 length bucket、paged KV block table、prefix cache、spec decode verify batch。
       这个微基准的价值是先把浪费账算清：<code>padded_waste = 1 - sum(seq_len)/(Bmax*Tmax)</code>。
-      当浪费超过 50% 时，单 kernel 的 Nsight Compute 指标再漂亮也不代表服务端吞吐好；需要回到 scheduler、
+      当 padding waste 在当前 trace 中占主导时，单 kernel 的 Nsight Compute 指标再漂亮也不代表服务端吞吐好；需要回到 scheduler、
       active list compaction 和 batch policy 上优化。
     </p>
 
@@ -1182,7 +1182,7 @@ ncu --section SpeedOfLight \
       dense 口径通常是其一半。消费卡或工作站卡页面没有列出完整显存带宽时，用“以厂商规格为准”标记。实际 tokens/s 取决于 batch、序列长度、量化、kernel、调度器与功耗墙。
     </p>
 
-    <table>
+    <table data-evidence="official">
       <tr><th>GPU</th><th>架构/CC</th><th>显存</th><th>带宽</th><th>低精度能力</th><th>功耗</th><th>推理定位</th></tr>
       <tr><td><a href="https://www.nvidia.com/en-us/data-center/tesla-t4/" target="_blank">T4</a></td><td>Turing / 7.5</td><td>16GB GDDR6</td><td>320+ GB/s</td><td>FP16 65 TFLOPS, INT8 130 TOPS</td><td>70W</td><td>教学、低成本在线推理、小模型</td></tr>
       <tr><td><a href="https://www.nvidia.com/en-us/data-center/l4/" target="_blank">L4</a></td><td>Ada / 8.9</td><td>24GB</td><td>300 GB/s</td><td>FP16 242 TFLOPS*, FP8 485 TFLOPS*</td><td>72W</td><td>视频 + 小模型推理、边缘/低功耗机房</td></tr>
@@ -1191,8 +1191,9 @@ ncu --section SpeedOfLight \
       <tr><td><a href="https://www.nvidia.com/en-us/data-center/a100/" target="_blank">A100 80GB SXM</a></td><td>Ampere / 8.0</td><td>80GB HBM2e</td><td>2039 GB/s</td><td>FP16/BF16 312 TFLOPS, TF32 156 TFLOPS</td><td>400W</td><td>训练/推理通用，仍是大量集群基线</td></tr>
       <tr><td><a href="https://www.nvidia.com/en-us/data-center/h100/" target="_blank">H100 SXM</a></td><td>Hopper / 9.0</td><td>80GB HBM3</td><td>3.35 TB/s</td><td>FP16/BF16 1979 TFLOPS*, FP8 3958 TFLOPS*</td><td>最高 700W</td><td>主流高端 LLM 训练/推理，TMA/WGMMA/FP8</td></tr>
       <tr><td><a href="https://www.nvidia.com/en-us/data-center/h200/" target="_blank">H200 SXM</a></td><td>Hopper / 9.0</td><td>141GB HBM3e</td><td>4.8 TB/s</td><td>FP16/BF16 1979 TFLOPS*, FP8 3958 TFLOPS*</td><td>最高 700W</td><td>长上下文、memory-bound decode 更友好</td></tr>
-      <tr><td><a href="https://www.nvidia.com/en-us/data-center/hgx/" target="_blank">HGX B200</a></td><td>Blackwell / 10.x</td><td>8 卡共 1.4TB</td><td>NVLink total 14.4 TB/s；HBM 见 datasheet</td><td>8 卡 FP4 dense 72 PFLOPS, FP8/FP6 dense 36 PFLOPS</td><td>系统级</td><td>FP4/FP8 推理与训练，NVLink 5 scale-up</td></tr>
-      <tr><td><a href="https://www.nvidia.com/en-us/data-center/gb200-nvl72/" target="_blank">GB200 NVL72</a></td><td>Blackwell rack</td><td>13.4TB HBM3E</td><td>576 TB/s rack</td><td>NVFP4 1440 PFLOPS sparse / 720 PFLOPS dense</td><td>液冷 rack</td><td>万亿参数 MoE、超大 scale-up 推理</td></tr>
+      <tr><td><a href="https://www.nvidia.com/en-us/data-center/hgx/" target="_blank">HGX B200</a></td><td>Blackwell / 10.x</td><td>每 GPU 180GB；8 卡共 1.44TB</td><td>NVLink total 14.4 TB/s；HBM 见 datasheet</td><td>8 卡 FP4 dense 72 PFLOPS, FP8/FP6 dense 36 PFLOPS</td><td>系统级</td><td>FP4/FP8 推理与训练，NVLink 5 scale-up</td></tr>
+      <tr><td><a href="https://www.nvidia.com/en-us/data-center/gb200-nvl72/" target="_blank">GB200 NVL72</a></td><td>Blackwell rack</td><td>每 GPU 186GB；rack 13.4TB HBM3e</td><td>576 TB/s rack</td><td>NVFP4 1440 PFLOPS sparse / 720 PFLOPS dense</td><td>液冷 rack</td><td>万亿参数 MoE、超大 scale-up 推理</td></tr>
+      <tr><td><a href="https://docs.nvidia.com/enterprise-reference-architectures/hgx-ai-factory/latest/components.html" target="_blank">HGX B300</a></td><td>Blackwell Ultra</td><td>每 GPU 288GB HBM3e</td><td>每 GPU 8 TB/s</td><td>峰值按官方表的 dtype 与 sparse/dense 口径</td><td>系统级</td><td>大显存 reasoning inference；不要与 B200/GB200 合并规格</td></tr>
     </table>
 
     <div class="callout warn">
@@ -1294,7 +1295,7 @@ ncu --section SpeedOfLight \
     <h2 data-section="pitfalls">常见坑</h2>
     <ul>
       <li><strong>把 profiler 开销当成真实性能：</strong><code>ncu --set full</code> 会 replay kernel，端到端耗时不能直接拿来做 p99 结论。</li>
-      <li><strong>只看 GPU util：</strong>GPU util 100% 不代表快，可能全部时间都在低效访存；要结合 SM/DRAM throughput。</li>
+      <li><strong>只看 GPU util：</strong>GPU util 接近满值不代表高效，可能大部分时间都在低效访存；要结合 SM/DRAM throughput。</li>
       <li><strong>不固定频率：</strong>不同温度、功耗墙、MIG、共享机器会导致结果抖动。严谨 benchmark 要记录 clocks 和 power limit。</li>
       <li><strong>profile 了 warmup：</strong>第一次 launch 可能包含 lazy module loading、JIT、cuBLAS handle 初始化；先 warmup 再采集。</li>
       <li><strong>shape 不真实：</strong>只测 <code>B=1,T=128</code> 无法代表线上 <code>B=32,T=4k</code>，prefill/decode/spec decode 要分桶。</li>

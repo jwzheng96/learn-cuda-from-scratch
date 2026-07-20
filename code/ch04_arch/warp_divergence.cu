@@ -90,9 +90,9 @@ int main() {
     int block = 256, grid = (N + block - 1) / block;
     GpuTimer t;
 
-    t.start(); uniform_branch  <<<grid, block>>>(d.ptr, N, iters); t.stop(); KERNEL_CHECK();
+    t.start(); uniform_branch  <<<grid, block>>>(d.ptr, N, iters); KERNEL_CHECK(); t.stop();
     float ms_u = t.ms();
-    t.start(); divergent_branch<<<grid, block>>>(d.ptr, N, iters); t.stop(); KERNEL_CHECK();
+    t.start(); divergent_branch<<<grid, block>>>(d.ptr, N, iters); KERNEL_CHECK(); t.stop();
     float ms_d = t.ms();
 
     std::printf("uniform   (warp-aligned branch) : %.3f ms\n", ms_u);

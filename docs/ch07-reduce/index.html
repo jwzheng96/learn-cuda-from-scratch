@@ -77,16 +77,16 @@ for (int off = 16; off &gt; 0; off &gt;&gt;= 1)
     v += __shfl_down_sync(0xffffffff, v, off);
 // 32 个 warp-sum 写 shared, 让 warp 0 再 reduce 一次得到 block-sum</code></pre>
 
-    <p>实测对比（T4，N=16M）：</p>
+    <p>性能采集表（固定 GPU、N、编译参数与 repeats 后填写）：</p>
     <table>
       <tr><th>版本</th><th>关键改动</th><th>时间</th><th>带宽</th></tr>
-      <tr><td>v1</td><td>原始</td><td>~5.2 ms</td><td>~13 GB/s</td></tr>
-      <tr><td>v2</td><td>sequential addressing</td><td>~3.4 ms</td><td>~20 GB/s</td></tr>
-      <tr><td>v3</td><td>每 thread 加 2 个</td><td>~1.7 ms</td><td>~40 GB/s</td></tr>
-      <tr><td>v4</td><td>unroll last warp</td><td>~1.2 ms</td><td>~55 GB/s</td></tr>
-      <tr><td>v5</td><td>warp shuffle</td><td>~0.85 ms</td><td>~78 GB/s</td></tr>
+      <tr><td>v1</td><td>原始</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>v2</td><td>sequential addressing</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>v3</td><td>每 thread 加 2 个</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>v4</td><td>unroll last warp</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>v5</td><td>warp shuffle</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
     </table>
-    <p>v5 已经接近 T4 的 memory-bound roofline（实际 peak ≈ 250 GB/s，剩余差距来自 host-side finalize、grid 大小、L2 命中）。在 LLM 推理里基本用 v5 模板。</p>
+    <p>用 dram throughput、host-side finalize、grid 大小与 L2 命中解释 v5 和目标 GPU roofline 的差距；不要把其他设备的数字抄作本机结果。</p>
 
     <h2 id="shuffle">7.2 Warp Shuffle 详解</h2>
     <p>shuffle 指令让同 warp 内 32 个 lane 在寄存器之间直接交换数据，无需 shared memory：</p>
@@ -136,15 +136,15 @@ for (int i = tid; i &lt; 256; i += blockDim.x)
     <p>实测 (T4, N=16M)：</p>
     <table>
       <tr><th>方法</th><th>时间</th><th>说明</th></tr>
-      <tr><td>global atomic</td><td>~14 ms</td><td>热点冲突</td></tr>
-      <tr><td>shared + global</td><td>~0.4 ms</td><td>35× 加速</td></tr>
+      <tr><td>global atomic</td><td>TODO(on GPU)</td><td>测量热点冲突</td></tr>
+      <tr><td>shared + global</td><td>TODO(on GPU)</td><td>先验证直方图一致，再比较时间</td></tr>
     </table>
 
     <h2 id="output" data-section="output">运行结果</h2>
     <p>对拍 reduction、scan 与 histogram 的每条实现路径，并记录非整 block 尺寸下的边界结果。</p>
 
     <h2 id="checklist" data-section="checklist">自检清单</h2>
-    <details><summary>Q1: warp shuffle 比 shared memory 快多少？</summary><p>~2×。shuffle 直接在 SM 内 register file 间传递，shared mem 至少要一次读 + 一次写，外加 bank conflict 风险。</p></details>
+    <details><summary>Q1: warp shuffle 为什么可能优于 shared memory？</summary><p>shuffle 在 warp 内直接交换寄存器值，可省去 shared-memory 往返与 block barrier；实际差距取决于指令组合和 bank conflict。</p></details>
     <details><summary>Q2: <code>__shfl_*</code> 一定要 <code>_sync</code> 版吗？</summary><p>是的，CUDA 9+ 强制要 mask 参数（旧的不带 mask 版本已废弃）。原因：cooperative groups + Volta 后 warp 不再隐式同步。</p></details>
     <details><summary>Q3: <code>atomicAdd(&amp;p, v)</code> 对 float 安全吗？</summary><p>是。CUDA 提供 fp32 / fp16 原子加。但是 <strong>顺序不保证</strong>——多次浮点 atomicAdd 累加结果会受执行顺序影响，bit-wise 不可复现。</p></details>
     <details><summary>Q4: block 内有 64 warp，warp shuffle 如何处理跨 warp？</summary><p>不能。shuffle 只在同 warp 32 lane 内。跨 warp 必须经 shared memory。reduce v5 就是这个模式：每 warp 内 shuffle，warp 间用 shared。</p></details>
@@ -232,7 +232,7 @@ __global__ void sum_bad(const float* x, float* total, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i &lt; n) atomicAdd(total, x[i]);    // N 个 thread 排队
 }
-// N=1M 时大约比 reduce v5 慢 100×
+// Measure contention against reduce v5 on the same input and GPU.
 
 // ✅ 好: 先 block-wide reduce, 每 block 只 atomic 一次
 __global__ void sum_good(const float* x, float* total, int n) {
@@ -345,7 +345,8 @@ __global__ void __cluster_dims__(4, 1, 1) cluster_reduce(float* x, float* out, i
       <li>未命中部分正常 prefill, attention kernel 内把"命中段 + 新段"的 softmax<strong>分段在线 reduce</strong></li>
     </ol>
 
-    <p>这要求 attention kernel 能处理"两段不同来源的 K/V" → 等同于在 FlashAttention 里多加一个 (m, l) merge 步骤（跟 chunk prefill 同思路）。kernel 改动 ~50 行，吞吐对 chat 工作负载 +2-5×。</p>
+    <p>这要求 attention kernel 能处理"两段不同来源的 K/V"，等同于增加一个 (m, l) merge 步骤。
+      对 chat workload 的收益取决于前缀命中率、KV 传输、merge 成本和调度；应从真实 trace 测 goodput。</p>
 
     <h3>7.8.4 数值精度新挑战：fp8 / fp4 时代的累加</h3>
 
@@ -383,13 +384,13 @@ __global__ void __cluster_dims__(4, 1, 1) cluster_reduce(float* x, float* out, i
       <li>跨 block 的 prefix sum 漏掉"加偏移"→ 各 block 内对，全局错</li>
     </ul>
 
-    <h2 id="official-guide">7.10 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+    <h2 id="official-guide">7.10 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
         <p class="chapter-meta-sub">Cooperative Groups、Warp Primitives、Scoped Atomics、grid-wide reduce</p>
         <div class="callout research">
           <strong>本节定位</strong>：把 NVIDIA 官方
-          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
-          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
-          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
         </div>
 
     <h3>Ampere+ <code>__reduce_*_sync</code> 硬件原语：一条指令做完 warp reduce</h3>
@@ -412,8 +413,8 @@ __global__ void __cluster_dims__(4, 1, 1) cluster_reduce(float* x, float* out, i
 
     <table>
       <tr><th>实现</th><th>SASS 指令数</th><th>典型延迟 (T4 cycles)</th><th>支持类型</th></tr>
-      <tr><td>5 × <code>__shfl_xor_sync</code> + 5 × add</td><td>10</td><td>~30</td><td>任意 32-bit POD</td></tr>
-      <tr><td><strong>1 × <code>__reduce_add_sync</code></strong></td><td>1</td><td>~6</td><td>仅 unsigned int / int</td></tr>
+      <tr><td>5 × <code>__shfl_xor_sync</code> + 5 × add</td><td>按 SASS 记录</td><td>TODO(on GPU)</td><td>任意 32-bit POD</td></tr>
+      <tr><td><strong>1 × <code>__reduce_add_sync</code></strong></td><td>按 SASS 记录</td><td>TODO(on GPU)</td><td>仅 unsigned int / int</td></tr>
     </table>
 
     <div class="callout warn">
@@ -570,9 +571,9 @@ __global__ void __cluster_dims__(4, 1, 1) cluster_reduce(float* x, float* out, i
 
     <table>
       <tr><th>方法</th><th>适用 bin 数</th><th>原理</th><th>T4 N=16M 耗时</th></tr>
-      <tr><td>① 全局 atomic</td><td>—</td><td>每元素 1 次 global atomicAdd</td><td>~14 ms</td></tr>
-      <tr><td>② shared 私有桶 + 全局合并 (7.4)</td><td>≤ 4K（取决于 shared）</td><td>block 内本地 atomic, 最后聚合</td><td>~0.4 ms</td></tr>
-      <tr><td>③ <strong>warp labeled_partition + 单次 add</strong></td><td>≤ 32</td><td>同 bin 的 lane 凑成一队, 队长一次性 add 总数</td><td>~0.18 ms</td></tr>
+      <tr><td>① 全局 atomic</td><td>—</td><td>每元素 1 次 global atomicAdd</td><td>TODO(on GPU)</td></tr>
+      <tr><td>② shared 私有桶 + 全局合并 (7.4)</td><td>≤ 4K（取决于 shared）</td><td>block 内本地 atomic, 最后聚合</td><td>TODO(on GPU)</td></tr>
+      <tr><td>③ <strong>warp labeled_partition + 单次 add</strong></td><td>≤ 32</td><td>同 bin 的 lane 凑成一队, 队长一次性 add 总数</td><td>TODO(on GPU)</td></tr>
     </table>
 
     <pre><code class="language-cpp">#include &lt;cooperative_groups.h&gt;

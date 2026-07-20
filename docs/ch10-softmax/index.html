@@ -255,11 +255,11 @@ __global__ void softmax_fp16(const __half* x, __half* y, int rows, int cols) {
 
     <p>softmax / norm 是 memory-bound（每个元素 O(1) FLOP）。把 fp16 用 <code>__half2</code> 一次读两个：</p>
 
-<pre><code class="language-cpp">// 慢: 一次一个 fp16
+<pre><code class="language-cpp">// Scalar path: load one fp16 value.
 for (int c = tid; c &lt; cols; c += BLOCK)
     sum += __half2float(x[c]);
 
-// 快: 一次 __half2 (相当于 fp16x2, 一条指令)
+// Vector path: load two fp16 values through __half2.
 const __half2* x2 = reinterpret_cast&lt;const __half2*&gt;(x);
 for (int c = tid; c &lt; cols / 2; c += BLOCK) {
     __half2 v = x2[c];
@@ -387,13 +387,13 @@ y_norm = RMSNorm(y + residual)             // 下一层 norm</code></pre>
       <li>fused kernel 一旦写错某一步，整个 kernel 失败但 stack trace 没用 — debug 把 fused 拆回独立 kernel 二分定位</li>
     </ul>
 
-    <h2 id="official-guide">10.9 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+    <h2 id="official-guide">10.9 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
         <p class="chapter-meta-sub">Math Intrinsics、cg::reduce、向量化 I/O、Online Softmax 数学推导</p>
         <div class="callout research">
           <strong>本节定位</strong>：把 NVIDIA 官方
-          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
-          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
-          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
         </div>
 
     <h3>cuda::barrier 异步屏障：fused norm + TMA 加载的标配</h3>
@@ -520,7 +520,7 @@ y_norm = RMSNorm(y + residual)             // 下一层 norm</code></pre>
 
     <h3>向量化 load 的对齐铁律（v13.1 TMA &amp; cp.async 视角）</h3>
 
-    <p>10.6.4 节给了 <code>__half2</code> / <code>uint4</code> 向量化 load，但没说"什么时候硬件会拒绝"。下面把 PG v13.1 §4.11.2.2.5 表 25 整合给出最小可用对齐表：</p>
+    <p>10.6.4 节给了 <code>__half2</code> / <code>uint4</code> 向量化 load，但没说"什么时候硬件会拒绝"。下面依据 CUDA Programming Guide 13.2 的 <em>Asynchronous Data Copies</em> 对齐约束给出最小可用表：</p>
 
     <table>
       <tr><th>加载方式</th><th>每次最大字节</th><th>global 对齐</th><th>shared 对齐</th><th>失败方式</th></tr>
@@ -554,7 +554,9 @@ y_norm = RMSNorm(y + residual)             // 下一层 norm</code></pre>
     assert(reinterpret_cast&lt;uintptr_t&gt;(ptr) % 16 == 0);
     </code></pre>
 
-    <p>FlashAttention v3 / CUTLASS 3.5 内部所有 GMEM-to-SMEM 路径都走 TMA 128B 模式，所以你看它们到处把 shared 数组写成 <code>__shared__ alignas(1024) ...</code>——不是装饰，是不写就崩。</p>
+    <p>Hopper/Blackwell 上部分 FlashAttention 与 CUTLASS/CuTe kernels 会选择 TMA 路径；具体是否使用 TMA、
+      对齐到多少字节以及 tensor-map 约束取决于架构、dtype、tile 和实现。阅读源码时要从实际 copy atom 与
+      descriptor 反推要求，不能把单一路径概括成“所有 GMEM-to-SMEM 都是 TMA”。</p>
 
     <h2 id="next" data-section="next">下一章导览</h2>
     <p>第 11 章把 GEMM、Softmax 和张量布局串成完整的 scaled dot-product attention。</p>

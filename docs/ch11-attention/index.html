@@ -124,10 +124,10 @@ graph LR
     <h3>11.5 性能与瓶颈</h3>
     <table>
       <tr><th>T</th><th>D</th><th>S 显存</th><th>朴素 ms (T4)</th><th>FlashAttn ms (Ch12)</th></tr>
-      <tr><td>256</td><td>64</td><td>0.25 MiB</td><td>~0.4</td><td>~0.1</td></tr>
-      <tr><td>1024</td><td>64</td><td>4 MiB</td><td>~5</td><td>~0.6</td></tr>
-      <tr><td>4096</td><td>64</td><td>64 MiB</td><td>~85</td><td>~5</td></tr>
-      <tr><td>16384</td><td>128</td><td>1 GiB</td><td>OOM</td><td>~80</td></tr>
+      <tr><td>256</td><td>64</td><td>0.25 MiB</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>1024</td><td>64</td><td>4 MiB</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>4096</td><td>64</td><td>64 MiB</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>16384</td><td>128</td><td>1 GiB</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
     </table>
     <p>长上下文场景下 FlashAttention 不是"快几倍"——是"能不能跑"的差别。</p>
 
@@ -353,18 +353,18 @@ SSM        │
       <li>Reasoning 模型 max_tokens 设小（如 4K），实际 thinking 要 30K → 模型被截断输出乱码</li>
     </ul>
 
-    <h2 id="official-guide">11.11 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+    <h2 id="official-guide">11.11 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
         <p class="chapter-meta-sub">Memory Traffic 分析、MHA/MQA/GQA layout、Causal Mask 优化</p>
         <div class="callout research">
           <strong>本节定位</strong>：把 NVIDIA 官方
-          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
-          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
-          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
         </div>
 
     <h3>朴素 attention 的 HBM 流量公式</h3>
 
-    <p>11.5 节给了"T=4096, D=64, S 占 64 MiB"的结果，但没拆账。这里把 PG v13.1 §4.11 (异步搬运)章节的"事务字节"(transaction bytes) 概念拿来分析朴素三阶段 attention：</p>
+    <p>11.5 节给了"T=4096, D=64, S 占 64 MiB"的结果，但没拆账。这里用 CUDA Programming Guide 13.2 <em>Asynchronous Data Copies</em> 的 transaction-bytes 视角分析朴素三阶段 attention：</p>
 
     <p>设单头 (single-head): Q, K, V 形状均为 (T, D)；fp16 = 2 字节。</p>
 
@@ -416,7 +416,7 @@ SSM        │
 
     <h3>KV cache 的 VMM 视角：为什么 PagedAttention 选 16 token / 页</h3>
 
-    <p>vLLM 的 PagedAttention 选 <code>block_size = 16 tokens</code> 不是拍脑袋——PG v13.1 §4.16 (Virtual Memory Management) 给出底层硬件粒度：</p>
+    <p>vLLM 的 PagedAttention block size 是软件层设计选择；CUDA Programming Guide 13.2 的 <em>Virtual Memory Management</em> 章节则给出底层虚拟内存映射约束，两者不能直接等同：</p>
 
     <pre><code class="language-cpp">// 查询当前 GPU 的最小可分配粒度
     size_t granularity = 0;
@@ -443,7 +443,7 @@ SSM        │
       <tr><td>1</td><td>4 KiB</td><td>~0</td><td>极高</td></tr>
       <tr><td>16 (vLLM 默认)</td><td>64 KiB</td><td>≤63 KiB</td><td>低</td></tr>
       <tr><td>256</td><td>1 MiB</td><td>≤1 MiB</td><td>极低</td></tr>
-      <tr><td>2048</td><td>8 MiB</td><td>~99% 浪费</td><td>—</td></tr>
+      <tr><td>2048</td><td>8 MiB</td><td>短请求可能浪费接近整块</td><td>—</td></tr>
     </table>
 
     <div class="callout tip">

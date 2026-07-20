@@ -61,14 +61,14 @@ int main() {
     GpuTimer t;
 
     t.start(); for (int r = 0; r < 10; ++r) use_constant<<<grid, block>>>(dx.ptr, dy.ptr, N);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     float ms_c = t.ms() / 10;
     std::vector<float> output(N), reference(N, 60.0f);
     dy.copy_to_host(output.data());
     report("constant", allclose(output, reference));
 
     t.start(); for (int r = 0; r < 10; ++r) use_global  <<<grid, block>>>(d_coeff.ptr, dx.ptr, dy.ptr, N);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     float ms_g = t.ms() / 10;
     dy.copy_to_host(output.data());
     report("global", allclose(output, reference));

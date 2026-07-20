@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
 
     GpuTimer t; t.start();
     flash_attn_v1_kernel<<<nblocks, 256>>>(dQ.ptr, dK.ptr, dV.ptr, dO.ptr, T, scale, causal);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     dO.copy_to_host(hO.data());
 
     cpu_ref::attention(hQ.data(), hK.data(), hV.data(), href.data(), T, Dm, causal);

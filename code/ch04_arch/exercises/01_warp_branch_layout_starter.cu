@@ -10,27 +10,41 @@
 
 __global__ void branch_transform(const int* flags, float* out, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) {
-        // TODO: out[i] = flags[i] ? 2.0f : -2.0f;
-        out[i] = 0.0f;
-    }
+    if (i >= n) return;
+    // TODO: execute the same 32-step true/false transforms as the CPU oracle.
+    out[i] = 0.0f;
 }
 
-int main() {
+static bool run_case(const char* name, bool grouped) {
     constexpr int N = 1003;
     std::vector<int> flags(N);
     std::vector<float> gpu(N), cpu(N);
     for (int i = 0; i < N; ++i) {
-        flags[i] = (i / 32) & 1;
-        cpu[i] = flags[i] ? 2.0f : -2.0f;
+        // TODO 1: for grouped=true, make each warp use one predicate.
+        flags[i] = (i & 1);
+        float x = 1.0f;
+        if (flags[i]) {
+            for (int k = 0; k < 32; ++k) x = x * 1.00001f + 0.001f;
+        } else {
+            for (int k = 0; k < 32; ++k) x = x * 0.99999f - 0.001f;
+        }
+        cpu[i] = x;
     }
     DeviceBuffer<int> d_flags(N);
     DeviceBuffer<float> d_out(N);
     d_flags.copy_from_host(flags.data());
+    // TODO 2: time this launch and report interleaved/grouped milliseconds.
     branch_transform<<<(N + 255) / 256, 256>>>(d_flags.ptr, d_out.ptr, N);
     KERNEL_CHECK();
     d_out.copy_to_host(gpu.data());
-    CheckResult result = allclose(gpu, cpu);
-    report("warp_branch_layout_starter", result);
-    return result.pass ? 0 : 1;
+    CheckResult result = allclose(gpu, cpu, 1e-5f, 1e-5f);
+    report(name, result);
+    bool layout_ok = !grouped || flags[0] == flags[31];
+    return result.pass && layout_ok;
+}
+
+int main() {
+    bool interleaved = run_case("interleaved_starter", false);
+    bool grouped = run_case("warp_grouped_starter", true);
+    return interleaved && grouped ? 0 : 1;
 }

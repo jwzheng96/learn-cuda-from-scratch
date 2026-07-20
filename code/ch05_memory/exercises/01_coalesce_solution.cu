@@ -33,13 +33,13 @@ int main() {
     dim3 grid_good((W + block.x - 1) / block.x, (H + block.y - 1) / block.y);
 
     GpuTimer t;
-    t.start(); copy_bad <<<grid_bad,  block>>>(di.ptr, dout.ptr, H, W); t.stop(); KERNEL_CHECK();
+    t.start(); copy_bad <<<grid_bad,  block>>>(di.ptr, dout.ptr, H, W); KERNEL_CHECK(); t.stop();
     float ms_bad = t.ms();
     std::vector<float> output(H * W);
     dout.copy_to_host(output.data());
     report("copy_bad", allclose(output, h));
 
-    t.start(); copy_good<<<grid_good, block>>>(di.ptr, dout.ptr, H, W); t.stop(); KERNEL_CHECK();
+    t.start(); copy_good<<<grid_good, block>>>(di.ptr, dout.ptr, H, W); KERNEL_CHECK(); t.stop();
     float ms_good = t.ms();
     dout.copy_to_host(output.data());
     report("copy_good", allclose(output, h));

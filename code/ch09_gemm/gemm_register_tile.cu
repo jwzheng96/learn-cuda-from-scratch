@@ -107,7 +107,7 @@ int main(int argc, char** argv) {
 
     GpuTimer t; t.start();
     gemm_reg_tile<<<grid, block>>>(dA.ptr, dB.ptr, dC.ptr, M, N, K);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     float ms = t.ms();
     dC.copy_to_host(hC.data());
 

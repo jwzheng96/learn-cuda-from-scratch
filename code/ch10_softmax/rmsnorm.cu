@@ -67,7 +67,7 @@ int main() {
     constexpr int BLOCK = 256;
     GpuTimer t; t.start();
     rmsnorm_row<BLOCK><<<rows, BLOCK>>>(dx.ptr, dg.ptr, dy.ptr, rows, cols, 1e-5f);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     dy.copy_to_host(hy.data());
 
     cpu_ref::rmsnorm(hx.data(), hg.data(), href.data(), rows, cols, 1e-5f);

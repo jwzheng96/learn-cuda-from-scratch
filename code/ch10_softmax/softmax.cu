@@ -87,7 +87,7 @@ int main(int argc, char** argv) {
     constexpr int BLOCK = 256;
     GpuTimer t; t.start();
     softmax_row<BLOCK><<<rows, BLOCK>>>(dx.ptr, dy.ptr, rows, cols);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     dy.copy_to_host(hy.data());
 
     cpu_ref::softmax_lastdim(hx.data(), href.data(), rows, cols);

@@ -38,7 +38,7 @@ int main() {
         DeviceBuffer<float> d(N);
         std::vector<float> h(N, 1.0f);
         d.copy_from_host(h.data());
-        t.start(); touch<<<grid, block>>>(d.ptr, N); t.stop(); KERNEL_CHECK();
+        t.start(); touch<<<grid, block>>>(d.ptr, N); KERNEL_CHECK(); t.stop();
         ms = t.ms();
         d.copy_to_host(output.data());
         report("device_only", allclose(output, reference));
@@ -50,12 +50,12 @@ int main() {
     {
         float* u; CUDA_CHECK(cudaMallocManaged(&u, bytes));
         for (int i = 0; i < N; ++i) u[i] = 1.0f;     // host writes — pages on CPU
-        t.start(); touch<<<grid, block>>>(u, N); t.stop(); KERNEL_CHECK();
+        t.start(); touch<<<grid, block>>>(u, N); KERNEL_CHECK(); t.stop();
         // 第一次 launch 会触发 page migration（CPU→GPU），通常较慢
         ms = t.ms();
         std::printf("  unified  (first run)  kernel %.3f ms  (含 page migration)\n", ms);
 
-        t.start(); touch<<<grid, block>>>(u, N); t.stop(); KERNEL_CHECK();
+        t.start(); touch<<<grid, block>>>(u, N); KERNEL_CHECK(); t.stop();
         ms = t.ms();
         std::fill(reference.begin(), reference.end(), 3.0f);
         report("managed_warm", allclose(u, reference.data(), N));
@@ -72,7 +72,7 @@ int main() {
         for (int i = 0; i < N; ++i) h_pinned[i] = 1.0f;
         float* d_view;
         CUDA_CHECK(cudaHostGetDevicePointer(&d_view, h_pinned, 0));
-        t.start(); touch<<<grid, block>>>(d_view, N); t.stop(); KERNEL_CHECK();
+        t.start(); touch<<<grid, block>>>(d_view, N); KERNEL_CHECK(); t.stop();
         ms = t.ms();
         std::fill(reference.begin(), reference.end(), 2.0f);
         report("mapped_pinned", allclose(h_pinned, reference.data(), N));

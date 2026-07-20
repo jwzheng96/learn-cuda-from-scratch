@@ -25,7 +25,7 @@
 
     <h2 id="goals" data-section="goals">学习目标</h2>
     <ul>
-      <li>把 Ch6 tiled matmul 推进到 <strong>2D 寄存器 tile</strong>，性能再翻 2-3 倍</li>
+      <li>把 Ch6 tiled matmul 推进到 <strong>2D 寄存器 tile</strong>，并用计时与 profiler 判断数据复用是否带来收益</li>
       <li>第一次摸 <strong>Tensor Core</strong>（WMMA API），看到 fp16 算力如何碾压 fp32</li>
       <li>对比 cuBLAS baseline，知道还差多少、差在哪</li>
       <li>了解 CUTLASS / CuTe 与"手写到极致"的关系</li>
@@ -156,7 +156,7 @@ cublasSgemm(h, CUBLAS_OP_N, CUBLAS_OP_N, N, M, K,
     <h2 id="checklist" data-section="checklist">自检清单</h2>
     <details><summary>Q1: register tile 越大越好吗？</summary><p>不是。每 thread 寄存器有 255 上限，TM=TN=16 就用了 256 个累加寄存器，spill 到 local memory 反而慢。</p></details>
     <details><summary>Q2: 为什么 WMMA 用 fp32 accumulator？</summary><p>fp16 累加范围太窄（mantissa 仅 10 bit），长 K 的求和会下溢/上溢。fp32 累加保持精度，最后才转 fp16 输出。</p></details>
-    <details><summary>Q3: GEMM 在 M=1 (batch=1 decode) 时性能为啥差？</summary><p>1×K @ K×N = GEMV，瓶颈是带宽不是算力，Tensor Core 完全用不上。所以 LLM decode 阶段是 memory-bound。第 13 章会讲量化怎么救它。</p></details>
+    <details><summary>Q3: batch=1 decode 为什么通常落入 GEMV 路径？</summary><p>M=1 时运算退化为 GEMV，算术强度较低，常由权重读取带宽主导；是否使用 Tensor Core 及其收益取决于实现和 shape。</p></details>
     <details><summary>Q4: CUTLASS 是什么？</summary><p>NVIDIA 开源的 C++ GEMM 模板库，把 tile size / warp 切分 / async copy 都抽象成 type traits。生产 GEMM 几乎都用 CUTLASS 或它的 DSL (CuTe)。第 12 章 FlashAttention 也是基于 CUTLASS 写的。</p></details>
     <details><summary>Q5: Triton 是什么？</summary><p>OpenAI 的 Python-like GPU DSL，编译到 PTX。比 CUDA 易写、性能接近 CUTLASS，vLLM 大量算子用 Triton 写。</p></details>
 
@@ -174,7 +174,7 @@ cublasSgemm(h, CUBLAS_OP_N, CUBLAS_OP_N, N, M, K,
 
     <p>cuBLAS 是闭源黑盒，你不能改 kernel 内部行为；CUTLASS 是 NVIDIA 开源的 C++ 模板库，把 GEMM 拆成可拼装的组件：</p>
 
-<pre><code class="language-cpp">// CUTLASS 3.x (CuTe DSL)
+<pre><code class="language-cpp">// CUTLASS CUDA C++ template API（不是 Python CuTe DSL）
 #include &lt;cutlass/gemm/device/gemm_universal.h&gt;
 
 using Gemm = cutlass::gemm::device::GemmUniversal&lt;
@@ -219,7 +219,7 @@ gemm({M, N, K}, alpha, A, lda, B, ldb, beta, C, ldc, ...);</code></pre>
       <tr><td>抽象层</td><td>fragment + load/mma/store</td><td>32 lane 的 inline ASM</td></tr>
       <tr><td>shape 限制</td><td>固定 16×16×16, 16×8×8 等少数几种</td><td>所有硬件支持的 shape</td></tr>
       <tr><td>fragment layout</td><td>opaque (不知道哪 lane 持有哪个值)</td><td>明确 (能跟 epilogue 配合)</td></tr>
-      <tr><td>性能判断</td><td>适合教学和快速原型</td><td>更适合生产 kernel 精细调度</td></tr>
+      <tr><td>主要用途</td><td>教学和快速原型</td><td>生产 kernel 的精细调度</td></tr>
       <tr><td>易写</td><td>容易</td><td>需要细心</td></tr>
     </table>
 
@@ -248,7 +248,7 @@ asm volatile(
       <tr><td>fp8 E5M2</td><td>1+5+2</td><td>±10⁻⁵ 到 ±57344</td><td>训练 (反向)</td><td>sm_89+</td></tr>
       <tr><td>int8</td><td>—</td><td>±127</td><td>推理量化</td><td>sm_75+</td></tr>
       <tr><td>int4</td><td>—</td><td>±7</td><td>weight-only 量化</td><td>sm_80+</td></tr>
-      <tr><td>fp4 (B100)</td><td>—</td><td>±6</td><td>2025+ 推理</td><td>sm_100</td></tr>
+      <tr><td>fp4 (B200/GB200)</td><td>—</td><td>格式相关</td><td>Blackwell 推理</td><td>sm_100；NVFP4/MXFP4 分开说明</td></tr>
     </table>
 
     <h3>fp16 vs bf16：选哪个？</h3>
@@ -310,7 +310,7 @@ graph TD
 
     <p>这就是 LLM 推理的<strong>"两个世界"</strong>：prefill 在 compute-bound，可以用大 batch + TC 充分利用算力；decode 在 memory-bound，只能靠量化 + KV cache 优化 + speculative decoding 救。</p>
 
-    <h2 id="frontier">9.10 研究前沿（2025-2026）：FP4 GEMM、DeepSeek 原生 FP8、CUTLASS 3.5</h2>
+    <h2 id="frontier">9.10 研究前沿（2025-2026）：FP4 GEMM、DeepSeek 原生 FP8、CUTLASS 4.6.1 / CuTe DSL（2026-07 快照）</h2>
 
     <h3>9.10.1 FP4 GEMM — Blackwell 的杀招</h3>
 
@@ -323,7 +323,7 @@ graph TD
       <tr><td><strong>MXFP6</strong> (E3M2/E2M3)</td><td>1+3+2 或 1+2+3</td><td>E8M0, block=32</td><td>OCP</td><td>激活用，比 fp4 稳</td></tr>
     </table>
 
-    <h3>FP4 GEMM 调用（CUTLASS 3.5+）</h3>
+    <h3>FP4 GEMM 调用（CUTLASS 4.6.1 CUDA C++ path）</h3>
 <pre><code class="language-cpp">using Gemm = cutlass::gemm::collective::CollectiveBuilder&lt;
     cutlass::arch::Sm100, cutlass::arch::OpClassBlockScaledTensorOp,
     cutlass::nv_float4_t, cutlass::layout::RowMajor, 16,        // A: NVFP4, block 16
@@ -354,14 +354,14 @@ graph TD
       <li><strong>SGLang FP8</strong>：推理 + 训练混合</li>
     </ul>
 
-    <h3>9.10.3 CUTLASS 3.5+ 与 CuTe DSL</h3>
+    <h3>9.10.3 CUTLASS 4.6.1 与 CuTe DSL（2026-07 快照）</h3>
 
-    <p>2024-2025 CUTLASS 3.5 重大改动：</p>
+    <p>按 2026-07 的官方 overview 与 changelog，必须把两条入口分开理解：</p>
     <ul>
-      <li>全面用 CuTe DSL（Layout-of-Tensor 代数）</li>
-      <li>原生支持 Blackwell TCGEN05 + TMEM</li>
-      <li>新加 collective builder：选好 (arch, dtype, layout) 就自动产出最优 kernel</li>
-      <li><strong>Python 绑定</strong>（cutlass.cpp.cute）逐步成熟，让原型阶段不再写 C++ 模板</li>
+      <li><strong>CUTLASS C++</strong>：继续提供 CUDA C++ template abstractions、collective builder 和 device kernels。</li>
+      <li><strong>Python CuTe DSL</strong>：用 layout algebra、JIT/compile API 与 pipeline abstractions 编写 kernels。</li>
+      <li>二者都覆盖 Blackwell 能力，但版本支持和示例范围不同；“CUTLASS 已全面改写成 DSL”是不准确的。</li>
+      <li>选择入口后仍需用 CUTLASS profiler 或端到端 workload 验证 shape、dtype 与 epilogue。</li>
     </ul>
 
 <pre><code class="language-python"># CUTLASS Python 调用 (2025+)
@@ -408,7 +408,7 @@ plan.run(A, B, C, alpha=1.0, beta=0.0)        # 自动选最优 tile</code></pre
     <table>
       <tr><th>库</th><th>定位</th><th>覆盖</th></tr>
       <tr><td><strong>cuBLAS / cuBLASLt</strong></td><td>NVIDIA 标配, 闭源黑盒</td><td>全精度, 全架构</td></tr>
-      <tr><td><strong>CUTLASS 3.5+</strong></td><td>开源模板, fused epilogue</td><td>Hopper+Blackwell 完整</td></tr>
+      <tr><td><strong>CUTLASS 4.6.1 C++ / Python CuTe DSL</strong></td><td>并存的 template 与 DSL paths</td><td>按架构、dtype 与当前 changelog 核验</td></tr>
       <tr><td><strong>TensorRT-LLM kernels</strong></td><td>推理 fused (qkv+norm+attention+output)</td><td>Hopper+Blackwell</td></tr>
       <tr><td><strong>ThunderKittens</strong></td><td>极简研究 DSL</td><td>Hopper+ (Blackwell 适配中)</td></tr>
       <tr><td><strong>FlashInfer</strong></td><td>专注 attention 各变体</td><td>多平台</td></tr>
@@ -425,18 +425,18 @@ plan.run(A, B, C, alpha=1.0, beta=0.0)        # 自动选最优 tile</code></pre
       <li>shared mem 太大 (BM=BN=256) → kernel launch failed (resource exceeded)</li>
     </ul>
 
-    <h2 id="official-guide">9.12 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+    <h2 id="official-guide">9.12 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
         <p class="chapter-meta-sub">WMMA Fragment、MMA PTX、wgmma、Warp Specialization、TMA + Swizzle</p>
         <div class="callout research">
           <strong>本节定位</strong>：把 NVIDIA 官方
-          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
-          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
-          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
         </div>
 
     <h3>H100 TMA：硬件张量加载器与张量映射 (CUtensorMap)</h3>
 
-    <p>9.6 节末尾提到 sm_90+ 的 TMA (Tensor Memory Accelerator)：一条指令把 global 张量 tile 异步搬到 shared memory，省掉手写 <code>cp.async</code> 循环。本节给出从主机端到 device 端的最小可运行骨架（基于 CUDA Programming Guide v13.1 §4.11.2.2）。</p>
+    <p>9.6 节末尾提到 sm_90+ 的 TMA (Tensor Memory Accelerator)：一条指令把 global 张量 tile 异步搬到 shared memory，省掉手写 <code>cp.async</code> 循环。本节给出从主机端到 device 端的最小可运行骨架（基于 CUDA Programming Guide 13.2（核验：2026-07-20） §4.11.2.2）。</p>
 
     <h4>第一步：主机端 driver API 构造 CUtensorMap</h4>
 
@@ -526,7 +526,7 @@ plan.run(A, B, C, alpha=1.0, beta=0.0)        # 自动选最优 tile</code></pre
     <p>访问换算公式（128B 模式，PDF §4.11.2.2.5 表 24）：<code>smem[y][x]</code> ↔ <code>smem[y][((y + offset) % 8) ^ x]</code>，其中 <code>offset = ((uintptr_t)smem_ptr / 128) % 8</code>。这就是 CUTLASS / FA v3 内层访问看似 XOR 一通的来源——不是杂技，是按 swizzle 表展开。</p>
 
     <div class="callout warn">
-      <strong>限制：</strong> TMA 的 device 端 modify (<code>tensormap_replace_*</code>) 仅 <code>sm_90a</code>；纯调用 <code>cp.async.bulk.tensor</code> 需要 <code>nvcc -arch sm_90a</code>。本机 (macOS arm64) 无法编译，请在 H100/H200/B100 Linux 节点上跑。
+      <strong>限制：</strong> TMA 的 device 端 modify (<code>tensormap_replace_*</code>) 仅 <code>sm_90a</code>；纯调用 <code>cp.async.bulk.tensor</code> 需要 <code>nvcc -arch sm_90a</code>。本机 (macOS arm64) 无法编译，请在 H100/H200 Linux 节点上跑；B200/GB200 需使用其对应架构目标重新编译。
     </div>
 
 
@@ -539,7 +539,7 @@ plan.run(A, B, C, alpha=1.0, beta=0.0)        # 自动选最优 tile</code></pre
       <li>用 <strong>STAS</strong>（store async）异步把寄存器值写到远端 block 的 shared</li>
     </ul>
 
-    <p>这让 CUTLASS 3.5 的 collective builder 把 GEMM 的 "load K/V" 和 "compute" 分到不同 block，靠 cluster 内 DSMEM 接力，实现真正的多级流水。下面是 PG §4.11.3 中的环形生产者-消费者骨架（精简）：</p>
+    <p>这让 CUTLASS 4.6.1 / CuTe DSL（2026-07 快照） 的 collective builder 把 GEMM 的 "load K/V" 和 "compute" 分到不同 block，靠 cluster 内 DSMEM 接力，实现真正的多级流水。下面是 PG §4.11.3 中的环形生产者-消费者骨架（精简）：</p>
 
     <pre><code class="language-cpp">#include &lt;cooperative_groups.h&gt;
     #include &lt;cuda/barrier&gt;
@@ -649,7 +649,7 @@ plan.run(A, B, C, alpha=1.0, beta=0.0)        # 自动选最优 tile</code></pre
         <li>B descriptor 默认走 128B swizzle，要 TMA 在加载时同时完成 swizzle，软件再 rearrange 来不及。</li>
         <li>warpgroup = 128 lane 同时活跃，单个 block (256 thread = 2 warpgroup) 已紧；要做多级流水必须 cluster 内多 block 协作。</li>
       </ol>
-      这就是 CUTLASS 3.5 / FA v3 都把 TMA + cluster + wgmma 三件套捆绑使用的原因。
+      这就是 CUTLASS 4.6.1 / CuTe DSL（2026-07 快照） / FA v3 都把 TMA + cluster + wgmma 三件套捆绑使用的原因。
     </div>
 
     <pre class="mermaid">
@@ -663,7 +663,7 @@ plan.run(A, B, C, alpha=1.0, beta=0.0)        # 自动选最优 tile</code></pre
         style C fill:#f3f1e8,stroke:#2f5d3a
     </pre>
 
-    <p>普通工程师写 GEMM 不需要手写这段 wgmma 内联汇编——用 CUTLASS 3.5 的 <code>CollectiveBuilder&lt;arch::Sm90, ...&gt;</code> 自动生成。但 9.10.2 提到 DeepSeek-V3 自己手写了 fp8 wgmma kernel（绕开 CUTLASS 模板膨胀编译时间），这段背景是必备。</p>
+    <p>普通工程师写 GEMM 不需要手写这段 wgmma 内联汇编——用 CUTLASS 4.6.1 / CuTe DSL（2026-07 快照） 的 <code>CollectiveBuilder&lt;arch::Sm90, ...&gt;</code> 自动生成。但 9.10.2 提到 DeepSeek-V3 自己手写了 fp8 wgmma kernel（绕开 CUTLASS 模板膨胀编译时间），这段背景是必备。</p>
 
     <h2 id="next" data-section="next">下一章导览</h2>
     <p>第 10 章把 reduction 与数值稳定性组合成 Softmax、LayerNorm 和 RMSNorm。</p>

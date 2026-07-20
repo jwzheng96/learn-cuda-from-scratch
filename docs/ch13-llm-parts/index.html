@@ -139,7 +139,7 @@ __global__ void greedy_argmax(const float* logits, int* out, int V) {
     <details><summary>Q1: RoPE 为什么 in-place 还能正确？</summary><p>因为旋转是 pair-wise (x0, x_{D/2}) ↔ (x0', x_{D/2}')，写入新位置时旧的两个值都还在寄存器里（在 kernel 内已加载），所以 in-place 安全。</p></details>
     <details><summary>Q2: KV cache 为什么放 GPU 显存而不是 CPU？</summary><p>attention 算 (Q_new @ K_cache^T) 要把 K_cache 全部读进 SM。放 CPU 每步都得 H2D，PCIe / C2C 路径通常比本地 HBM 慢且延迟更高。所以 KV cache 是 LLM 显存大户。</p></details>
     <details><summary>Q3: SwiGLU 比 GELU 强多少？</summary><p>不算"强很多"。Llama 团队论文报告 +0.3 PPL 左右改善。但因为<strong>没坏处+实现简单</strong>，新模型都默认用它。</p></details>
-    <details><summary>Q4: top-p 排序很贵吗？</summary><p>V=50K 完整排序确实贵。优化套路：先 top-k (k=200) 截断再排序；或者 radix-select。vLLM 实现 ~50 us / token，可接受。</p></details>
+    <details><summary>Q4: top-p 排序很贵吗？</summary><p>大词表完整排序会增加采样开销。优化套路：先 top-k 截断再排序，或者使用 radix-select；请在目标引擎、词表与采样参数上记录延迟。</p></details>
     <details><summary>Q5: prefill 和 decode 在 KV cache 上有什么区别？</summary><p>prefill（处理 prompt）：一次性算 T_prompt 个 KV 写 cache，是大 batch GEMM；decode：每步只算 1 个 KV，是 GEMV（memory-bound）。所以 LLM 服务把两者分开调度。</p></details>
 
     <h2 data-section="exercises">练习题</h2>
@@ -156,7 +156,7 @@ __global__ void greedy_argmax(const float* logits, int* out, int V) {
 
     <p>LLM decode 阶段瓶颈是<strong>权重的 HBM 读带宽</strong>（M=1 时 FLOPs 极少）。
        最低延迟可以先用 <code>weight_bytes / measured_HBM_bandwidth</code> 估算。
-       把权重从 fp16 压成 INT4，权重读量理论上降 4×；真实收益还要扣除 dequant、scale 读取、cache reuse 和 batch 复用。这就是 W4A16（W=int4，A=fp16）。</p>
+       把权重从 fp16 压成 INT4 会减少编码后的权重字节；端到端结果还要计入 dequant、scale 读取、cache reuse 和 batch 复用。这就是 W4A16（W=int4，A=fp16）。</p>
 
     <table>
       <tr><th>算法</th><th>思路</th><th>精度损失</th><th>实现</th></tr>
@@ -237,7 +237,7 @@ __global__ void sample_kernel(float* logits, int V, float temp, int top_k, float
 
     <h3>13.7.4 KV cache 量化（int8 / fp8）</h3>
 
-    <p>权重量化外，KV cache 也可以量化。Llama-7B (B=32, T=2K) KV 占 32 GB → fp8 后 16 GB，<strong>batch 翻倍</strong>。</p>
+    <p>权重量化外，KV cache 也可以量化。编码字节减少后可能容纳更大 batch 或更长 context，但需计入 scale、metadata 与 allocator 对齐。</p>
 
     <p>实现：<strong>per-group scale</strong>，attention kernel 内 load 时 dequant：</p>
 
@@ -246,7 +246,10 @@ int8_t k_i8 = K_cache_int8[t * D + d];
 half scale  = K_scales[t / GROUP_SIZE];          // 每 64 token 一个 scale
 half k      = __int2half_rn(k_i8) * scale;</code></pre>
 
-    <p>TensorRT-LLM 默认支持 fp8 KV，vLLM 0.3+ 也支持。<strong>陷阱</strong>：per-tensor scale 精度差，per-channel scale 调度复杂——生产用 per-group (group_size=64) 平衡。</p>
+    <p>TensorRT-LLM 与 <a href="https://docs.vllm.ai/en/latest/usage/v1_guide/" target="_blank">vLLM V1</a>
+      都提供量化 KV cache 路径，但支持矩阵、scale 粒度和质量约束必须按当前文档核验。
+      <strong>陷阱</strong>：per-tensor、per-channel、per-group 各有精度、元数据和调度成本，不能把固定
+      <code>group_size</code> 当作所有模型的生产默认值。</p>
 
     <h3>13.7.5 RoPE 工程注意点</h3>
 
@@ -400,13 +403,13 @@ half k      = __int2half_rn(k_i8) * scale;</code></pre>
       <li>YaRN 配置忘了应用到 model 加载时, 只在 inference 阶段调 base → RoPE 实际没变</li>
       <li>BitDelta 用错 base model 版本（如 Llama-2 vs Llama-2-chat） → 解出来全是噪声</li>
     </ul>
-    <h2 id="official-guide">13.10 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+    <h2 id="official-guide">13.10 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
         <p class="chapter-meta-sub">__sincosf / __half2 / KV layout / cuRAND / cudaMallocAsync</p>
         <div class="callout research">
           <strong>本节定位</strong>：把 NVIDIA 官方
-          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
-          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
-          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
         </div>
 
     <h3>RoPE 工程提速：__sincosf 取代 sinf/cosf</h3>
@@ -485,7 +488,7 @@ half k      = __int2half_rn(k_i8) * scale;</code></pre>
     <ul>
       <li>用 <code>__nv_bfloat162</code>（<code>cuda_bf16.h</code>）做 bf16 路径——Llama 训练用 bf16 保留 fp32 动态范围</li>
       <li>用 <code>__hexp2</code> / <code>__hcos2</code> 等 native fp16 intrinsic（精度低于 fp32 intrinsic 但单指令）</li>
-      <li>Hopper（sm_90）+ 提供 <strong>FP8 (E4M3/E5M2)</strong> 类型 <code>__nv_fp8x2_e4m3</code>，吞吐再翻倍</li>
+      <li>Hopper（sm_90）+ 提供 <strong>FP8 (E4M3/E5M2)</strong> 类型 <code>__nv_fp8x2_e4m3</code>；吞吐取决于量化、shape 与 Tensor Core 路径</li>
     </ul>
 
     <p>陷阱：</p>
@@ -525,7 +528,7 @@ half k      = __int2half_rn(k_i8) * scale;</code></pre>
     }</code></pre>
 
     <p>K_cache 显存预分配 <code>B*H*T_max*D*sizeof(half)</code>。如果 batch 中真实序列长度差异
-       大（比如 chat 场景，prompt 16 token 到 4K token 都有），<strong>预分配 T_max 会浪费 90%+ 显存</strong>。
+       大（比如 chat 场景的 prompt 长度跨度很大），按 <code>T_max</code> 为每个请求预分配会造成随 trace 变化的显存浪费。
        这就是 vLLM 提出 PagedAttention 的动机。</p>
 
     <h4>(2) Paged 布局 — 仿 OS 虚拟内存</h4>

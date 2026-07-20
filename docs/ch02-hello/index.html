@@ -233,11 +233,11 @@ compute-sanitizer --tool synccheck ./my_app</code></pre>
 <pre><code class="language-bash">nvcc -O2 -lineinfo -arch=sm_80 mykernel.cu -o app
 compute-sanitizer ./app</code></pre>
 
-    <p><strong>典型经验</strong>：发布前对每个 kernel 都跑一次 memcheck + racecheck，能抓出 80% 的隐藏 bug。CI 流水线里也会跑（虽然慢 10-100×）。</p>
+    <p><strong>实践建议</strong>：发布前对每个 kernel 都跑一次 memcheck + racecheck，并在 CI 中保留代表性边界用例；检查耗时取决于 kernel 与输入规模。</p>
 
     <h3>2.7.2 cuda-gdb：源码级断点调试</h3>
 
-    <p>支持 kernel 内打断点、单步、看变量。前提：编译用 <code>-g -G</code>（device 调试符号），<strong>会关闭所有优化，性能掉 10×+</strong>，仅用于调试。</p>
+    <p>支持 kernel 内打断点、单步、看变量。前提：编译用 <code>-g -G</code>（device 调试符号）；它会改变优化与时序，只用于调试，不能拿 debug build 做性能基线。</p>
 
 <pre><code class="language-bash">nvcc -g -G -arch=sm_80 mykernel.cu -o app_dbg
 cuda-gdb ./app_dbg
@@ -359,13 +359,15 @@ __global__ void attn_kernel(...) {
     store(O_global, O_tile);
 }</code></pre>
 
-    <p>性能逼近手写 CUTLASS（90%+ peak）。<strong>是 2025 后教研用的事实标准</strong>。FA v3 重写、各种新 attention 变体都用 TK 原型化。</p>
+    <p>ThunderKittens 提供较紧凑的 tile/warp abstractions，适合阅读和原型化；是否接近 CUTLASS 取决于硬件、shape、dtype 和实现，必须用同一 workload 测量。</p>
 
-    <h3>2.8.3 CUTLASS 3.x + CuTe DSL（NVIDIA 官方）</h3>
+    <h3>2.8.3 CUTLASS 4.6.1 与 CuTe DSL（2026-07 快照）</h3>
 
-    <p>CUTLASS 3.5+ 全面用 CuTe（Layout-of-Tensor）DSL 重写。CuTe 把"tile / warp / instruction"统一成 layout 代数，能在编译期推导出所有索引和访问模式：</p>
+    <p>CUTLASS 4.6.1 同时提供成熟的 CUDA C++ template abstractions 和 Python CuTe DSL。
+      CuTe 的 layout 代数可表达 tile / warp / instruction 映射，但不能据此声称所有 CUTLASS 路径都由
+      Python DSL 重写：</p>
 
-<pre><code class="language-cpp">// CuTe 风格 (Python 绑定也快出了, 2025)
+<pre><code class="language-cpp">// CUDA C++ 中的 CuTe layout algebra；Python CuTe DSL 是另一条入口
 using namespace cute;
 auto thr_layout = make_layout(make_shape(_8{}, _32{}));   // 8x32 thread layout
 auto data_layout = make_layout(make_shape(_128{}, _64{}),
@@ -385,13 +387,13 @@ auto thr_tile = local_partition(tensor, thr_layout, tid);
     <h3>2.8.5 各方案对比</h3>
 
     <table>
-      <tr><th>方案</th><th>语言</th><th>性能（vs CUDA）</th><th>学习曲线</th><th>2026 用户</th></tr>
-      <tr><td>CUDA C++</td><td>C++</td><td>100% (基线)</td><td>陡</td><td>NVIDIA, 老牌 kernel 团队</td></tr>
-      <tr><td>Triton</td><td>Python</td><td>80-95%</td><td>平缓</td><td>vLLM, SGLang, 研究界</td></tr>
-      <tr><td>ThunderKittens</td><td>C++ 模板</td><td>90-95%</td><td>中等</td><td>Stanford, 学术</td></tr>
-      <tr><td>CUTLASS / CuTe</td><td>C++ 模板</td><td>95-100%</td><td>非常陡</td><td>NVIDIA 官方, FlashAttention</td></tr>
-      <tr><td>Mojo</td><td>Python+</td><td>~80%（仍发展）</td><td>平缓</td><td>少数早期采用者</td></tr>
-      <tr><td>JAX / Pallas</td><td>Python</td><td>70-90%</td><td>中等</td><td>Google 内部 + TPU</td></tr>
+      <tr><th>方案</th><th>语言</th><th>性能验证方式</th><th>学习曲线</th><th>常见生态位置</th></tr>
+      <tr><td>CUDA C++</td><td>C++</td><td>作为手写 baseline</td><td>陡</td><td>NVIDIA, kernel 团队</td></tr>
+      <tr><td>Triton</td><td>Python</td><td>同 shape/dtype 对拍后实测</td><td>平缓</td><td>vLLM, SGLang, 研究界</td></tr>
+      <tr><td>ThunderKittens</td><td>C++ 模板</td><td>同 shape/dtype 对拍后实测</td><td>中等</td><td>学术与实验项目</td></tr>
+      <tr><td>CUTLASS / CuTe</td><td>C++ 模板</td><td>用 profiler/cuBLAS 建立 baseline</td><td>非常陡</td><td>NVIDIA 生态, FlashAttention</td></tr>
+      <tr><td>Mojo</td><td>Python+</td><td>按当前 backend 实测</td><td>平缓</td><td>早期采用者</td></tr>
+      <tr><td>JAX / Pallas</td><td>Python</td><td>按 backend 与目标硬件实测</td><td>中等</td><td>JAX/TPU 生态</td></tr>
       <tr><td>MLIR / IREE</td><td>编译器</td><td>—</td><td>非常陡</td><td>编译器研究</td></tr>
     </table>
 
@@ -423,13 +425,13 @@ auto thr_tile = local_partition(tensor, thr_layout, tid);
     </ul>
 
 
-    <h2 id="official-guide">2.10 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+    <h2 id="official-guide">2.10 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
         <p class="chapter-meta-sub">NVCC、Variable Specifiers、错误模型、Unified Memory</p>
         <div class="callout research">
           <strong>本节定位</strong>：把 NVIDIA 官方
-          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
-          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
-          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
         </div>
 
     <h3 id="nvcc">NVCC 编译流水线：一行命令背后的 5 步</h3>
@@ -700,7 +702,7 @@ auto thr_tile = local_partition(tensor, thr_layout, tid);
 
     <pre><code class="language-bash">env CUDA_LAUNCH_BLOCKING=1 ./my_app</code></pre>
 
-    <p>代价：完全破坏 stream 并行，性能掉一个数量级。仅调试用，绝不留在生产。</p>
+    <p>代价：会序列化原本可并行的 stream work。仅调试用，不应留在生产热路径。</p>
 
 
     <h3 id="rt-init">CUDA Runtime 初始化：第一次 cudaMalloc 为什么慢</h3>
@@ -719,7 +721,7 @@ auto thr_tile = local_partition(tensor, thr_layout, tid);
       <li>初始化 stream 0（legacy default stream）</li>
     </ol>
 
-    <p>这一切对你完全透明，但它需要时间（典型 100-500 ms，大模型 cubin 上可达几秒）。同一进程里只发生一次。</p>
+    <p>这一切对你完全透明，但首次加载/JIT 可能明显慢于 steady-state；开销随 cubin、driver 与缓存状态变化，同一进程通常只发生一次。</p>
 
     <h4>什么时候触发初始化？</h4>
 

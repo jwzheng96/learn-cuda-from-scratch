@@ -82,6 +82,14 @@ class RepoFixture:
         self.doc.parent.mkdir(parents=True)
         self.doc.write_text(render_html(), encoding="utf-8")
         (self.code_dir / "README.md").write_text("# Chapter 01\n", encoding="utf-8")
+        snapshot = root / "reference/fact-snapshot-2026-07.md"
+        snapshot.parent.mkdir(parents=True)
+        snapshot.write_text(
+            "# 事实快照：2026-07\n\n核验日期：2026-07-20。\n"
+            "| Topic | Primary source |\n|---|---|\n"
+            "| CUDA | https://docs.nvidia.com/cuda/ |\n",
+            encoding="utf-8",
+        )
         self.manifest = {
             "snapshot_date": "2026-07-20",
             "chapters": [
@@ -326,6 +334,7 @@ class CudaContractTests(unittest.TestCase):
                     "  CUDA_CHECK(cudaMalloc(&ptr, 4));\n"
                     "  kernel<<<1, 1>>>();\n"
                     "  KERNEL_CHECK();\n"
+                    "  allclose(nullptr, nullptr, 0);\n"
                     "  CUDA_CHECK(cudaFree(ptr));\n"
                     "  return 0;\n"
                     "}"
@@ -377,6 +386,25 @@ class CudaContractTests(unittest.TestCase):
 
             self.assertIn("CUDA_API_UNCHECKED", {item.code for item in diagnostics})
 
+    def test_rejects_unrelated_wrapper_before_raw_runtime_call(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RepoFixture(Path(tmp))
+            source = fixture.code_dir / "two_calls.cu"
+            source.write_text(
+                valid_cuda_source(
+                    "int main() {\n"
+                    "  void* p = nullptr;\n"
+                    "  CUDA_CHECK(cudaFree(nullptr)); cudaMalloc(&p, 4);\n"
+                    "  return 0;\n"
+                    "}"
+                ),
+                encoding="utf-8",
+            )
+
+            diagnostics = check_cuda(fixture.root, fixture.manifest)
+
+            self.assertIn("CUDA_API_UNCHECKED", {item.code for item in diagnostics})
+
     def test_rejects_multiline_cuda_check_call(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fixture = RepoFixture(Path(tmp))
@@ -407,6 +435,7 @@ class CudaContractTests(unittest.TestCase):
                     "int main() {\n"
                     "  kernel<<<1, 1>>>();\n"
                     "  KERNEL_CHECK_ASYNC();\n"
+                    "  allclose(nullptr, nullptr, 0);\n"
                     "  return 0;\n"
                     "}"
                 ),
@@ -429,6 +458,7 @@ class CudaContractTests(unittest.TestCase):
                     "      1,\n"
                     "      2);\n"
                     "  KERNEL_CHECK();\n"
+                    "  allclose(nullptr, nullptr, 0);\n"
                     "  return 0;\n"
                     "}"
                 ),
@@ -439,8 +469,41 @@ class CudaContractTests(unittest.TestCase):
 
             self.assertEqual([], diagnostics)
 
+    def test_rejects_kernel_without_correctness_oracle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RepoFixture(Path(tmp))
+            source = fixture.code_dir / "unchecked_output.cu"
+            source.write_text(
+                valid_cuda_source(
+                    "__global__ void kernel() {}\n"
+                    "int main() {\n"
+                    "  kernel<<<1, 1>>>();\n"
+                    "  KERNEL_CHECK();\n"
+                    "  return 0;\n"
+                    "}"
+                ),
+                encoding="utf-8",
+            )
+
+            diagnostics = check_cuda(fixture.root, fixture.manifest)
+
+            self.assertIn("CUDA_CORRECTNESS_ORACLE", {item.code for item in diagnostics})
+
 
 class FactContractTests(unittest.TestCase):
+    def test_rejects_fact_snapshot_with_wrong_date(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RepoFixture(Path(tmp))
+            snapshot = fixture.root / "reference/fact-snapshot-2026-07.md"
+            snapshot.write_text(
+                "# 事实快照：2026-07\n\n核验日期：2026-06-01。\n",
+                encoding="utf-8",
+            )
+
+            diagnostics = check_facts(fixture.root, fixture.manifest)
+
+            self.assertIn("FACT_SNAPSHOT_METADATA", {item.code for item in diagnostics})
+
     def test_rejects_banned_stale_version_phrase(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fixture = RepoFixture(Path(tmp))
@@ -464,6 +527,69 @@ class FactContractTests(unittest.TestCase):
             diagnostics = check_facts(fixture.root, fixture.manifest)
 
             self.assertIn("FACT_PERF_EVIDENCE", {item.code for item in diagnostics})
+
+    def test_rejects_unsubstantiated_timing_and_bandwidth_claims(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RepoFixture(Path(tmp))
+            fixture.doc.write_text(
+                render_html(
+                    body=(
+                        "<p>实测对比：naive 6.5 ms，330 GFLOPS；"
+                        "tiled 1.2 ms，1800 GFLOPS。</p>"
+                    )
+                ),
+                encoding="utf-8",
+            )
+
+            diagnostics = check_facts(fixture.root, fixture.manifest)
+
+            self.assertIn("FACT_PERF_EVIDENCE", {item.code for item in diagnostics})
+
+    def test_rejects_performance_claim_split_across_table_cells(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RepoFixture(Path(tmp))
+            fixture.doc.write_text(
+                render_html(
+                    body="<table><tr><td>性能</td><td>CUDA 的 80–100%</td></tr></table>"
+                ),
+                encoding="utf-8",
+            )
+
+            diagnostics = check_facts(fixture.root, fixture.manifest)
+
+            self.assertIn("FACT_PERF_EVIDENCE", {item.code for item in diagnostics})
+
+    def test_rejects_performance_claim_in_code_block(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RepoFixture(Path(tmp))
+            fixture.doc.write_text(
+                render_html(body="<pre><code>// 比 baseline 快 100×</code></pre>"),
+                encoding="utf-8",
+            )
+
+            diagnostics = check_facts(fixture.root, fixture.manifest)
+
+            self.assertIn("FACT_PERF_EVIDENCE", {item.code for item in diagnostics})
+
+    def test_rejects_chinese_multiplier_and_product_latency_claims(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RepoFixture(Path(tmp))
+            fixture.doc.write_text(
+                render_html(
+                    body=(
+                        "<ul><li>FP8 推理吞吐再翻倍</li></ul>"
+                        "<p>vLLM 实现约 50 us/token。</p>"
+                    )
+                ),
+                encoding="utf-8",
+            )
+
+            diagnostics = check_facts(fixture.root, fixture.manifest)
+
+            self.assertGreaterEqual(
+                sum(item.code == "FACT_PERF_EVIDENCE" for item in diagnostics),
+                2,
+            )
 
     def test_accepts_sourced_or_measured_claim(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

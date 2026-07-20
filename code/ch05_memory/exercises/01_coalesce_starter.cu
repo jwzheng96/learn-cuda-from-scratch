@@ -37,11 +37,15 @@ int main() {
     dim3 grid_good((W + block.x - 1) / block.x, (H + block.y - 1) / block.y);
 
     GpuTimer t;
-    t.start(); copy_bad <<<grid_bad,  block>>>(di.ptr, dout.ptr, H, W); t.stop(); KERNEL_CHECK();
+    t.start(); copy_bad <<<grid_bad,  block>>>(di.ptr, dout.ptr, H, W); KERNEL_CHECK(); t.stop();
     float ms_bad = t.ms();
-    t.start(); copy_good<<<grid_good, block>>>(di.ptr, dout.ptr, H, W); t.stop(); KERNEL_CHECK();
+    t.start(); copy_good<<<grid_good, block>>>(di.ptr, dout.ptr, H, W); KERNEL_CHECK(); t.stop();
     float ms_good = t.ms();
+    std::vector<float> output(H * W), reference(H * W, 1.0f);
+    dout.copy_to_host(output.data());
+    CheckResult result = allclose(output, reference, 0.0f, 0.0f);
+    report("coalesce_starter", result);
     std::printf("bad : %.3f ms (%.1f GB/s)\n", ms_bad,  2.0 * bytes / (ms_bad  * 1e6));
     std::printf("good: %.3f ms (%.1f GB/s)\n", ms_good, 2.0 * bytes / (ms_good * 1e6));
-    return 0;
+    return result.pass ? 0 : 1;
 }

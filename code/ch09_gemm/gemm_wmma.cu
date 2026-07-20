@@ -81,7 +81,7 @@ int main(int argc, char** argv) {
 
     GpuTimer t; t.start();
     gemm_wmma_kernel<<<grid, block>>>(dA, dB, dC, M, N, K);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     float ms = t.ms();
     CUDA_CHECK(cudaMemcpy(hC.data(), dC, M * N * sizeof(float), cudaMemcpyDeviceToHost));
     std::vector<float> href(M * N);

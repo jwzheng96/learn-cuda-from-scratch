@@ -317,7 +317,8 @@ __global__ void gemv_logits(const float* x, const float* wte, float* logits, int
 
 // ====================  HOST FORWARD  ==================================
 
-void forward(const Weights& W, const std::vector<int>& tokens_h, int step_id, int* out_id) {
+void forward(const Weights& W, const std::vector<int>& tokens_h, int step_id,
+             int* out_id, std::vector<float>* logits_h = nullptr) {
     auto& C = W.cfg;
     int T = (int)tokens_h.size();
     int D = C.d_model;
@@ -459,6 +460,10 @@ void forward(const Weights& W, const std::vector<int>& tokens_h, int step_id, in
         gemv_logits<<<(C.vocab_size + 255)/256, 256>>>(last_row.ptr, W.wte.ptr, logits.ptr, D, C.vocab_size);
         KERNEL_CHECK();
     }
+    if (logits_h) {
+        logits_h->resize(C.vocab_size);
+        logits.copy_to_host(logits_h->data());
+    }
 
     // ---- greedy argmax ----
     DeviceBuffer<int> d_out(1);
@@ -489,27 +494,149 @@ std::vector<int> parse_tokens(const std::string& csv) {
 }
 
 static int run_self_test(int seed) {
-    const int D = 31;
-    const int V = 53;
-    auto hidden = make_random(D, uint32_t(seed), 0.25f);
-    auto toy_wte = make_random(V * D, uint32_t(seed + 1), 0.25f);
-    std::vector<float> gpu_logits(V), cpu_logits(V, 0.0f);
-    for (int v = 0; v < V; ++v) {
+    const GPT2Cfg C{1, 2, 4, 7, 8, 9, 2};
+    const std::vector<int> tokens{1, 4, 2};
+    const int T = int(tokens.size()), D = C.d_model, F = C.d_ff, V = C.vocab_size;
+    uint32_t next_seed = uint32_t(seed);
+    auto random = [&](size_t n, float scale = 0.15f) {
+        auto values = make_random(n, next_seed++, scale);
+        return values;
+    };
+    auto ones = [](size_t n) { return std::vector<float>(n, 1.0f); };
+    auto zeros = [](size_t n) { return std::vector<float>(n, 0.0f); };
+    auto upload = [](DeviceBuffer<float>& dst, const std::vector<float>& src) {
+        dst.allocate(src.size());
+        dst.copy_from_host(src.data());
+    };
+
+    auto wte = random(size_t(V) * D);
+    auto wpe = random(size_t(C.max_seq) * D);
+    auto ln1_w = ones(D), ln1_b = random(D, 0.03f);
+    auto qkv_w = random(size_t(D) * 3 * D), qkv_b = random(3 * D, 0.03f);
+    auto proj_w = random(size_t(D) * D), proj_b = random(D, 0.03f);
+    auto ln2_w = ones(D), ln2_b = random(D, 0.03f);
+    auto fc_w = random(size_t(D) * F), fc_b = random(F, 0.03f);
+    auto fcp_w = random(size_t(F) * D), fcp_b = random(D, 0.03f);
+    auto lnf_w = ones(D), lnf_b = zeros(D);
+
+    Weights W;
+    W.cfg = C;
+    W.blocks.resize(1);
+    upload(W.wte, wte); upload(W.wpe, wpe);
+    auto& B = W.blocks[0];
+    upload(B.ln1_w, ln1_w); upload(B.ln1_b, ln1_b);
+    upload(B.qkv_w, qkv_w); upload(B.qkv_b, qkv_b);
+    upload(B.proj_w, proj_w); upload(B.proj_b, proj_b);
+    upload(B.ln2_w, ln2_w); upload(B.ln2_b, ln2_b);
+    upload(B.fc_w, fc_w); upload(B.fc_b, fc_b);
+    upload(B.fcp_w, fcp_w); upload(B.fcp_b, fcp_b);
+    upload(W.lnf_w, lnf_w); upload(W.lnf_b, lnf_b);
+
+    auto layernorm_cpu = [D](const std::vector<float>& input,
+                             const std::vector<float>& gamma,
+                             const std::vector<float>& beta) {
+        int rows = int(input.size()) / D;
+        std::vector<float> output(input.size());
+        for (int r = 0; r < rows; ++r) {
+            double mean = 0.0;
+            for (int d = 0; d < D; ++d) mean += input[r * D + d];
+            mean /= D;
+            double var = 0.0;
+            for (int d = 0; d < D; ++d) {
+                double delta = input[r * D + d] - mean;
+                var += delta * delta;
+            }
+            float inv = 1.0f / std::sqrt(float(var / D) + 1e-5f);
+            for (int d = 0; d < D; ++d)
+                output[r * D + d] =
+                    (input[r * D + d] - float(mean)) * inv * gamma[d] + beta[d];
+        }
+        return output;
+    };
+    auto matmul_cpu = [](const std::vector<float>& A,
+                         const std::vector<float>& M,
+                         int rows, int inner, int cols) {
+        std::vector<float> output(size_t(rows) * cols, 0.0f);
+        for (int r = 0; r < rows; ++r)
+            for (int c = 0; c < cols; ++c)
+                for (int k = 0; k < inner; ++k)
+                    output[r * cols + c] += A[r * inner + k] * M[k * cols + c];
+        return output;
+    };
+    auto add_bias = [](std::vector<float>& x, const std::vector<float>& bias) {
+        int cols = int(bias.size());
+        for (size_t i = 0; i < x.size(); ++i) x[i] += bias[i % cols];
+    };
+
+    std::vector<float> x(size_t(T) * D);
+    for (int t = 0; t < T; ++t)
+        for (int d = 0; d < D; ++d)
+            x[t * D + d] = wte[tokens[t] * D + d] + wpe[t * D + d];
+
+    auto normed = layernorm_cpu(x, ln1_w, ln1_b);
+    auto qkv = matmul_cpu(normed, qkv_w, T, D, 3 * D);
+    add_bias(qkv, qkv_b);
+    std::vector<float> q(size_t(T) * D), k(size_t(T) * D), value(size_t(T) * D);
+    for (int t = 0; t < T; ++t)
         for (int d = 0; d < D; ++d) {
-            cpu_logits[v] += hidden[d] * toy_wte[v * D + d];
+            q[t * D + d] = qkv[t * 3 * D + d];
+            k[t * D + d] = qkv[t * 3 * D + D + d];
+            value[t * D + d] = qkv[t * 3 * D + 2 * D + d];
+        }
+    std::vector<float> attention(size_t(T) * D, 0.0f);
+    for (int t = 0; t < T; ++t) {
+        for (int h = 0; h < C.n_head; ++h) {
+            std::vector<float> scores(t + 1);
+            float maximum = -FLT_MAX;
+            for (int j = 0; j <= t; ++j) {
+                float score = 0.0f;
+                for (int d = 0; d < C.head_dim; ++d) {
+                    int offset = h * C.head_dim + d;
+                    score += q[t * D + offset] * k[j * D + offset];
+                }
+                scores[j] = score / std::sqrt(float(C.head_dim));
+                maximum = std::max(maximum, scores[j]);
+            }
+            float sum = 0.0f;
+            for (float& score : scores) { score = std::exp(score - maximum); sum += score; }
+            for (int d = 0; d < C.head_dim; ++d) {
+                int offset = h * C.head_dim + d;
+                for (int j = 0; j <= t; ++j)
+                    attention[t * D + offset] += scores[j] / sum * value[j * D + offset];
+            }
         }
     }
+    auto projected = matmul_cpu(attention, proj_w, T, D, D);
+    add_bias(projected, proj_b);
+    for (size_t i = 0; i < x.size(); ++i) x[i] += projected[i];
+    normed = layernorm_cpu(x, ln2_w, ln2_b);
+    auto mid = matmul_cpu(normed, fc_w, T, D, F);
+    add_bias(mid, fc_b);
+    for (float& value_item : mid) {
+        const float k0 = 0.7978845608f, k1 = 0.044715f;
+        value_item = 0.5f * value_item *
+                     (1.0f + std::tanh(k0 * (value_item + k1 * value_item * value_item * value_item)));
+    }
+    auto ff = matmul_cpu(mid, fcp_w, T, F, D);
+    add_bias(ff, fcp_b);
+    for (size_t i = 0; i < x.size(); ++i) x[i] += ff[i];
+    normed = layernorm_cpu(x, lnf_w, lnf_b);
+    std::vector<float> cpu_logits(V, 0.0f);
+    for (int v = 0; v < V; ++v)
+        for (int d = 0; d < D; ++d)
+            cpu_logits[v] += normed[(T - 1) * D + d] * wte[v * D + d];
 
-    DeviceBuffer<float> d_hidden(D), d_wte(V * D), d_logits(V);
-    d_hidden.copy_from_host(hidden.data());
-    d_wte.copy_from_host(toy_wte.data());
-    gemv_logits<<<(V + 255) / 256, 256>>>(d_hidden.ptr, d_wte.ptr, d_logits.ptr, D, V);
-    KERNEL_CHECK();
-    d_logits.copy_to_host(gpu_logits.data());
-    CheckResult result = allclose(gpu_logits, cpu_logits, 1e-5f, 1e-5f);
+    int gpu_token = -1;
+    std::vector<float> gpu_logits;
+    forward(W, tokens, 0, &gpu_token, &gpu_logits);
+    CheckResult result = allclose(gpu_logits, cpu_logits, 3e-4f, 3e-4f);
     report("mini_llm_self_test_final_logits", result);
-    std::printf("[mini_llm] self-test seed=%d D=%d V=%d\n", seed, D, V);
-    return result.pass ? 0 : 1;
+    int cpu_token = int(std::max_element(cpu_logits.begin(), cpu_logits.end()) -
+                        cpu_logits.begin());
+    bool pass = result.pass && gpu_token == cpu_token;
+    std::printf("[mini_llm] self-test seed=%d T=%d D=%d V=%d token(gpu/cpu)=%d/%d\n",
+                seed, T, D, V, gpu_token, cpu_token);
+    return pass ? 0 : 1;
 }
 
 int main(int argc, char** argv) {

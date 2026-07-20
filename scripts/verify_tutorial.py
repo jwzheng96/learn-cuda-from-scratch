@@ -47,8 +47,17 @@ HEADER_ANCHOR = re.compile(r"对应 HTML 锚点:\s*([^\s#]+)#([^\s*]+)")
 CUDA_VERSION = re.compile(r"\bCUDA\s+\d+\.\d+\+")
 SM_MINIMUM = re.compile(r"\bsm_\d+[a-z]?\+")
 GPU_COUNT = re.compile(r"\b\d+\s*GPU")
-PERF_KEYWORD = re.compile(r"(提速|加速|吞吐|延迟|性能|峰值|peak)", re.IGNORECASE)
-PERF_VALUE = re.compile(r"(\d+(?:\.\d+)?\s*%|\d+(?:\.\d+)?\s*×|\d+(?:\.\d+)?\s*倍)")
+PERF_KEYWORD = re.compile(
+    r"(提速|加速|吞吐|延迟|性能|峰值|peak|实测|典型输出|对比)",
+    re.IGNORECASE,
+)
+PERF_VALUE = re.compile(
+    r"("
+    r"\d+(?:\.\d+)?(?:\s*[–-]\s*\d+(?:\.\d+)?)?\s*(?:%|×|x|倍)"
+    r"|~?\s*\d+(?:\.\d+)?(?:\s*[–-]\s*\d+(?:\.\d+)?)?\s*(?:tokens/s|GFLOPS|TFLOPS|GB/s|TB/s|ns|us|μs|ms)(?![A-Za-z])"
+    r")",
+    re.IGNORECASE,
+)
 ALLOWED_EVIDENCE = {"official", "measured", "exercise"}
 BANNED_FACT_PATTERNS = {
     "FACT_CUDA_13_1": re.compile(r"Programming Guide v13\.1"),
@@ -61,6 +70,25 @@ BANNED_FACT_PATTERNS = {
     ),
 }
 CHECK_NAMES = {"docs", "readmes", "cuda", "facts"}
+
+
+def _has_perf_claim(text: str) -> bool:
+    if PERF_KEYWORD.search(text) and PERF_VALUE.search(text):
+        return True
+    if re.search(
+        r"(?:性能|吞吐|延迟|快|慢).{0,32}(?:翻倍|数量级)"
+        r"|(?:翻倍|数量级).{0,32}(?:性能|吞吐|延迟|快|慢)",
+        text,
+    ):
+        return True
+    return bool(
+        re.search(r"(?:快|慢).{0,24}(?:\d+(?:\.\d+)?\s*(?:%|×|x|倍))", text)
+        or re.search(r"(?:\d+(?:\.\d+)?\s*(?:%|×|x|倍)).{0,24}(?:快|慢)", text)
+        or (
+            re.search(r"(?:vLLM|SGLang|TensorRT)", text, re.IGNORECASE)
+            and PERF_VALUE.search(text)
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -90,6 +118,13 @@ class EvidenceScope:
     line: int
     text: List[str]
     links: List[str]
+
+
+@dataclass
+class ClaimScope:
+    line: int
+    text: List[str]
+    evidenced: bool
 
 
 class DocumentParser(HTMLParser):
@@ -135,6 +170,9 @@ class FactParser(HTMLParser):
         self.diagnostics: List[Diagnostic] = []
         self._stack: List[Optional[EvidenceScope]] = []
         self._active_scopes: List[EvidenceScope] = []
+        self._claim_stack: List[Optional[ClaimScope]] = []
+        self._active_claim: Optional[ClaimScope] = None
+        self._ignored_depth = 0
 
     def handle_starttag(
         self,
@@ -142,6 +180,8 @@ class FactParser(HTMLParser):
         attrs: List[Tuple[str, Optional[str]]],
     ) -> None:
         values = {name: value or "" for name, value in attrs}
+        if tag in {"script", "style"}:
+            self._ignored_depth += 1
         scope: Optional[EvidenceScope] = None
         if "data-evidence" in values:
             scope = EvidenceScope(
@@ -155,6 +195,11 @@ class FactParser(HTMLParser):
             for active in self._active_scopes:
                 active.links.append(values["href"])
         self._stack.append(scope)
+        claim: Optional[ClaimScope] = None
+        if tag in {"details", "li", "p", "pre", "table", "tr"} and self._active_claim is None:
+            claim = ClaimScope(self.getpos()[0], [], bool(self._active_scopes))
+            self._active_claim = claim
+        self._claim_stack.append(claim)
 
     def handle_startendtag(
         self,
@@ -165,6 +210,22 @@ class FactParser(HTMLParser):
         self.handle_endtag(tag)
 
     def handle_endtag(self, tag: str) -> None:
+        if tag in {"script", "style"} and self._ignored_depth:
+            self._ignored_depth -= 1
+        if self._claim_stack:
+            claim = self._claim_stack.pop()
+            if claim is not None:
+                text = " ".join(claim.text)
+                if _has_perf_claim(text) and not claim.evidenced and "TODO(on GPU)" not in text:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            self.relative_path,
+                            claim.line,
+                            "FACT_PERF_EVIDENCE",
+                            "numeric performance claim needs data-evidence",
+                        )
+                    )
+                self._active_claim = None
         if not self._stack:
             return
         scope = self._stack.pop()
@@ -173,21 +234,15 @@ class FactParser(HTMLParser):
             self._active_scopes.remove(scope)
 
     def handle_data(self, data: str) -> None:
+        if self._ignored_depth:
+            return
         text = " ".join(data.split())
         if not text:
             return
         for scope in self._active_scopes:
             scope.text.append(text)
-        if PERF_KEYWORD.search(text) and PERF_VALUE.search(text):
-            if not self._active_scopes:
-                self.diagnostics.append(
-                    Diagnostic(
-                        self.relative_path,
-                        self.getpos()[0],
-                        "FACT_PERF_EVIDENCE",
-                        "numeric performance claim needs data-evidence",
-                    )
-                )
+        if self._active_claim is not None:
+            self._active_claim.text.append(text)
 
     def close(self) -> None:
         super().close()
@@ -196,7 +251,7 @@ class FactParser(HTMLParser):
 
     def _validate_scope(self, scope: EvidenceScope) -> None:
         text = " ".join(scope.text)
-        if not (PERF_KEYWORD.search(text) and PERF_VALUE.search(text)):
+        if not _has_perf_claim(text):
             return
         if scope.kind not in ALLOWED_EVIDENCE:
             self.diagnostics.append(
@@ -608,9 +663,11 @@ def check_cuda(
             for line_number, line in enumerate(lines, start=1):
                 for match in CUDA_CALL.finditer(line):
                     prefix = line[: match.start()]
-                    wrapped = (
-                        prefix.rfind("CUDA_CHECK(") >= 0
-                        or prefix.rfind("CUDA_CHECK_NOEXCEPT(") >= 0
+                    wrapped = bool(
+                        re.search(
+                            r"(?:CUDA_CHECK|CUDA_CHECK_NOEXCEPT)\s*\(\s*$",
+                            prefix,
+                        )
                     )
                     if not wrapped:
                         diagnostics.append(
@@ -639,9 +696,14 @@ def check_cuda(
                     if ">>>" in launch_text
                     else ""
                 )
-                if (
-                    "KERNEL_CHECK()" in launch_tail
-                    or "KERNEL_CHECK_ASYNC()" in launch_tail
+                same_line_followup = (
+                    launch_tail.split(";", 1)[1].strip()
+                    if ";" in launch_tail
+                    else ""
+                )
+                if re.match(
+                    r"^KERNEL_CHECK(?:_ASYNC)?\s*\(\s*\)\s*;",
+                    same_line_followup,
                 ):
                     continue
                 next_statement = ""
@@ -653,8 +715,10 @@ def check_cuda(
                         next_line = candidate_number + 1
                         break
                 if (
-                    "KERNEL_CHECK()" not in next_statement
-                    and "KERNEL_CHECK_ASYNC()" not in next_statement
+                    not re.match(
+                        r"^KERNEL_CHECK(?:_ASYNC)?\s*\(\s*\)\s*;",
+                        next_statement,
+                    )
                 ):
                     diagnostics.append(
                         Diagnostic(
@@ -664,6 +728,27 @@ def check_cuda(
                             "kernel launch must be followed by KERNEL_CHECK()",
                         )
                     )
+            has_oracle = bool(
+                re.search(r"\ballclose\w*\s*\(|\bcheck_(?:result|close|exact)\s*\(", clean)
+                or re.search(
+                    r"(?:\b(?:href|reference)\b.{0,400}==|==.{0,400}\b(?:href|reference)\b)",
+                    clean,
+                    re.DOTALL,
+                )
+                or ("cpu_ref::" in clean and "==" in clean)
+            )
+            needs_oracle = bool(
+                re.search(r"(CPU/GPU|allclose|correctness|reference|一致|等价)", header)
+            )
+            if "<<<" in clean and needs_oracle and not has_oracle:
+                diagnostics.append(
+                    Diagnostic(
+                        relative,
+                        1,
+                        "CUDA_CORRECTNESS_ORACLE",
+                        "kernel source needs an explicit CPU/tolerance correctness oracle",
+                    )
+                )
     return diagnostics
 
 
@@ -687,6 +772,32 @@ def check_facts(
     manifest: Dict[str, object],
 ) -> List[Diagnostic]:
     diagnostics: List[Diagnostic] = []
+    snapshot_date = str(manifest.get("snapshot_date", ""))
+    snapshot_month = snapshot_date[:7]
+    snapshot_path = root / f"reference/fact-snapshot-{snapshot_month}.md"
+    snapshot_relative = _relative(root, snapshot_path)
+    if not snapshot_path.is_file():
+        diagnostics.append(
+            Diagnostic(
+                snapshot_relative,
+                1,
+                "FACT_SNAPSHOT_MISSING",
+                "dated fact snapshot is required by tutorial_manifest.json",
+            )
+        )
+    else:
+        snapshot_text = snapshot_path.read_text(encoding="utf-8")
+        has_date = f"核验日期：{snapshot_date}" in snapshot_text
+        has_source_table = "Primary source" in snapshot_text and "https://" in snapshot_text
+        if not (has_date and has_source_table):
+            diagnostics.append(
+                Diagnostic(
+                    snapshot_relative,
+                    1,
+                    "FACT_SNAPSHOT_METADATA",
+                    "fact snapshot needs matching verification date and primary sources",
+                )
+            )
     paths = [root / "README.md"]
     paths.extend(root / chapter["doc"] for chapter in manifest["chapters"])
     for path in paths:

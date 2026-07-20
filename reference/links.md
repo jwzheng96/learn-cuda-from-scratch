@@ -1,11 +1,24 @@
 # 外部链接
 
 ## 官方文档
-- [CUDA C++ Programming Guide](https://docs.nvidia.com/cuda/cuda-c-programming-guide/)
+- [CUDA C++ Programming Guide](https://docs.nvidia.com/cuda/cuda-programming-guide/)
 - [CUDA C++ Best Practices Guide](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/)
 - [PTX ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/) — 看 mma.sync / cp.async 必读
 - [Nsight Compute User Guide](https://docs.nvidia.com/nsight-compute/NsightCompute/index.html)
+- [Nsight Compute Profiling Guide](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html) — metric / replay / roofline / section set
+- [Nsight Systems User Guide](https://docs.nvidia.com/nsight-systems/UserGuide/index.html) — timeline / capture range / NVTX
+- [CUDA Runtime Profiler Control](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__PROFILER.html) — `cudaProfilerStart` / `cudaProfilerStop`
 - [cuBLAS / cuDNN / NCCL / CUTLASS](https://developer.nvidia.com/gpu-accelerated-libraries)
+
+## GPU 规格与选型
+- [NVIDIA T4](https://www.nvidia.com/en-us/data-center/tesla-t4/) — Turing 低功耗推理基线
+- [NVIDIA L4](https://www.nvidia.com/en-us/data-center/l4/) — Ada 低功耗推理 / 视频 / 边缘
+- [NVIDIA L40S](https://www.nvidia.com/en-us/data-center/l40s/) — Ada 48GB 企业推理卡
+- [NVIDIA A100](https://www.nvidia.com/en-us/data-center/a100/) — Ampere 80GB HBM2e
+- [NVIDIA H100](https://www.nvidia.com/en-us/data-center/h100/) — Hopper FP8 / TMA / WGMMA
+- [NVIDIA H200](https://www.nvidia.com/en-us/data-center/h200/) — Hopper HBM3e, 长上下文推理
+- [NVIDIA HGX](https://www.nvidia.com/en-us/data-center/hgx/) — HGX B200 / B300 / Rubin 系统规格
+- [NVIDIA GB200 NVL72](https://www.nvidia.com/en-us/data-center/gb200-nvl72/) — Blackwell rack-scale LLM 推理
 
 ## 教程与博客
 - [CUDA Hands-on Tutorials (NVIDIA)](https://developer.nvidia.com/blog/even-easier-introduction-cuda/)
@@ -37,3 +50,16 @@
 ## 在线工具
 - [Godbolt Compiler Explorer (CUDA)](https://godbolt.org) — 看 nvcc 输出的 PTX/SASS
 - [Triton Playground](https://triton-lang.org) — 在浏览器写 Triton kernel
+
+## 2026-07-20 生产工具快照
+
+- [CUDA Toolkit 13.2](https://docs.nvidia.com/cuda/archive/13.2.0/) 与 [CUDA Programming Guide](https://docs.nvidia.com/cuda/cuda-programming-guide/)
+- [CUTLASS 4.6.1 overview](https://docs.nvidia.com/cutlass/latest/overview.html) / [changelog](https://docs.nvidia.com/cutlass/latest/CHANGELOG.html) — C++ templates 与 Python CuTe DSL
+- [NCCL 2.30](https://docs.nvidia.com/deeplearning/nccl/) — topology-aware multi-GPU collectives
+- [NVSHMEM 3.7](https://docs.nvidia.com/nvshmem/release-notes-install-guide/release-notes/release-3700.html) — GPU-initiated communication
+- [NIXL](https://github.com/ai-dynamo/nixl/blob/main/docs/nixl.md) — inference data-transfer abstraction
+- [CUPTI](https://docs.nvidia.com/cupti/index.html) / [Range Profiling API](https://docs.nvidia.com/cupti/api/group__CUPTI__RANGE__PROFILER__API.html)
+- [NVIDIA DCGM](https://docs.nvidia.com/datacenter/dcgm/latest/) — datacenter GPU monitoring and diagnostics
+- [TensorRT-LLM](https://docs.nvidia.com/tensorrt-llm/index.html) — NVIDIA LLM inference engine
+- [NVIDIA Dynamo](https://docs.nvidia.com/dynamo/) — distributed inference serving
+- [vLLM V1 guide](https://docs.vllm.ai/en/latest/usage/v1_guide/) — unified token-budget scheduler
