@@ -14,3 +14,8 @@ ncu --set full ./cuda_graph_demo
 ```
 
 教程: [`docs/ch08-async/index.html`](../../docs/ch08-async/index.html)
+
+## 练习
+
+- `01_stream_overlap_starter.cu`：补全异步传输流水线。
+- `01_stream_overlap_solution.cu`：两条 stream 对比串行 H2D/kernel/D2H。

@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 比较 naive、shared 与 padded shared transpose
+ * 参数: M=1003, N=1021（源码内边界用例）
+ * 预期输出: 三种 transpose 均 CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch06-tile/index.html#transpose
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // transpose.cu — naive transpose vs shared-mem (no-bank-conflict) transpose.
 //
@@ -43,7 +50,7 @@ __global__ void transpose_padded(const float* in, float* out, int M, int N) {
 }
 
 int main() {
-    int M = 4096, N = 4096;
+    int M = 1003, N = 1021;
     auto hin = make_random(M * N);
     std::vector<float> hout(M * N), href(M * N);
     cpu_ref::transpose(hin.data(), href.data(), M, N);
@@ -65,8 +72,17 @@ int main() {
         std::printf("  %-20s %s  %.3f ms  %.1f GB/s\n",
                     name, r.pass ? "PASS" : "FAIL", ms, gb / (ms * 1e-3));
     };
-    bench("naive",  [&]{ transpose_naive  <<<grid, block>>>(din.ptr, dout.ptr, M, N); });
-    bench("shared", [&]{ transpose_shared <<<grid, block>>>(din.ptr, dout.ptr, M, N); });
-    bench("padded", [&]{ transpose_padded <<<grid, block>>>(din.ptr, dout.ptr, M, N); });
+    bench("naive",  [&]{
+        transpose_naive<<<grid, block>>>(din.ptr, dout.ptr, M, N);
+        KERNEL_CHECK();
+    });
+    bench("shared", [&]{
+        transpose_shared<<<grid, block>>>(din.ptr, dout.ptr, M, N);
+        KERNEL_CHECK();
+    });
+    bench("padded", [&]{
+        transpose_padded<<<grid, block>>>(din.ptr, dout.ptr, M, N);
+        KERNEL_CHECK();
+    });
     return 0;
 }

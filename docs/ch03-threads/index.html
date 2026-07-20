@@ -34,7 +34,7 @@
         <li><a href="../ch13-llm-parts/index.html">LLM 必备零件</a></li>
         <li><a href="../ch14-mini-llm/index.html">Capstone Mini-LLM</a></li>
       </ol>
-      <div class="stage">附录</div>
+      <div class="stage">D · 推理引擎基础</div><ol start="15"><li><a href="../ch15-profiling/index.html">GPU Profiling 实战</a></li></ol>
       <ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
     </nav>
   </aside>
@@ -45,7 +45,7 @@
       <span>⏱️ 45 分钟</span><span>🎯 写出 vec_add 与 mat_add</span><span>📂 code/ch03_threads/</span>
     </div>
 
-    <h2>学习目标</h2>
+    <h2 id="goals" data-section="goals">学习目标</h2>
     <ul>
       <li>背熟 1D 索引公式：<code>i = blockIdx.x * blockDim.x + threadIdx.x</code></li>
       <li>把 2D 任务映射到 2D grid + 2D block</li>
@@ -53,7 +53,11 @@
       <li>掌握 <span class="term" data-en="grid-stride loop">网格步长循环</span>：用固定 grid 处理任意大数组</li>
     </ul>
 
-    <h2>3.1 线程层级回顾</h2>
+    <h2 id="prerequisites" data-section="prerequisites">前置知识</h2>
+    <p>已完成 Ch02，理解 kernel launch、grid、block、thread 和显式 host/device 数据搬运。</p>
+
+    <h2 id="concepts" data-section="concepts">核心概念</h2>
+    <h3>3.1 线程层级回顾</h3>
 
 <pre class="mermaid">
 graph TD
@@ -190,7 +194,7 @@ blockIdx │ ...                                │   ← y=1 的两个 block
 int row = blockIdx.y * blockDim.y + threadIdx.y;   // 全局 y 坐标 ∈ [0, M)</code></pre>
 
     <div class="callout">
-      <strong>⚠️ x ↔ col、y ↔ row 是 CUDA 的约定。</strong>看似随意，实则关乎性能：warp 是按 <code>threadIdx.x</code> 变化最快的方式打包 32 个 lane 的。让 <code>.x</code> 走 col → 同一 warp 内 32 个 lane 访问<strong>同一行的相邻 32 列</strong> → 内存连续 → coalesced。反过来让 <code>.x</code> 走 row 会让 warp 跳着访问，性能掉 10× 以上（第 5 章细讲）。
+      <strong>⚠️ x ↔ col、y ↔ row 会影响访存。</strong>warp 按 <code>threadIdx.x</code> 变化最快的方式打包 lane。让 <code>.x</code> 走 col，可让同一 warp 访问同一行的相邻列；反过来通常会产生更多 memory transactions。实际代价在第 5 章测量。
     </div>
 
     <h3>3.2.5 (row, col) → 一维内存索引</h3>
@@ -296,7 +300,8 @@ blk=0  tid=33  warp=1  lane= 1  gid=33
 blk=1  tid= 0  warp=0  lane= 0  gid=40   ← 新 block 重置 warp/lane，但 gid 接着涨</code></pre>
     <p>注意：<strong>warp 和 lane 是 block 内的概念，每进入新 block 都重置</strong>；但 gid 是全局连续的。</p>
 
-    <h2 id="vec-add">3.3 向量加：边界与 grid-stride loop</h2>
+    <h2 id="code" data-section="code">关键代码</h2>
+    <h3 id="vec-add">3.3 向量加：边界与 grid-stride loop</h3>
     <p>源码：<a href="../../code/ch03_threads/vec_add.cu">vec_add.cu</a>。</p>
 
     <h3>版本 1：一线程一元素</h3>
@@ -350,7 +355,8 @@ mat_add_2d&lt;&lt;&lt;grid, block&gt;&gt;&gt;(A, B, C, M, N);</code></pre>
     <p>注意：x 维度对应 col、y 维度对应 row。原因是 warp 是按 <code>threadIdx.x</code> 变化最快的方式打包的——
        让 <code>x</code> 走 col 才能让同一 warp 内 32 个线程访问<strong>相邻列</strong>，从而满足 coalescing（下章会细讲）。</p>
 
-    <h2>3.5 block 大小怎么选？</h2>
+    <h2 id="output" data-section="output">运行结果</h2>
+    <h3>3.5 block 大小怎么选？</h3>
     <p>经验法则（之后第 5、8 章会用 Nsight 验证）：</p>
     <ul>
       <li><strong>1D：256 / 512</strong> 通常是最佳起点</li>
@@ -360,9 +366,9 @@ mat_add_2d&lt;&lt;&lt;grid, block&gt;&gt;&gt;(A, B, C, M, N);</code></pre>
       <li>太大（&gt; 1024）→ 直接编译失败</li>
     </ul>
 
-    <h2>3.6 自检清单</h2>
+    <h2 id="checklist" data-section="checklist">自检清单</h2>
     <details><summary>Q1: 为什么不直接用 N 个 block，每 block 1 个 thread？</summary>
-      <p>warp 必须 32 个 thread 才能填满一次发射。1 thread / block 浪费 31/32 = 97% 的算力，性能崩塌。</p>
+      <p>warp 以 32 lane 为调度单位。每个 block 只有 1 个 thread 时，其余 lane 不执行有效工作，还会放大 block 调度开销。</p>
     </details>
     <details><summary>Q2: 2D block 用 8×32 还是 32×8？</summary>
       <p>取决于你想让 warp 内的 32 个线程在哪个维度上连续。row-major 数据用 32×8（x = 32 → 列连续）才能 coalesce。</p>
@@ -377,7 +383,7 @@ mat_add_2d&lt;&lt;&lt;grid, block&gt;&gt;&gt;(A, B, C, M, N);</code></pre>
       <p>不能。device 代码只支持 C++ 的<strong>子集</strong>（无异常、无虚函数指针逃逸、有限的 STL）。用 Thrust 或者 cub 提供的 device-side 容器。</p>
     </details>
 
-    <h2>3.7 练习</h2>
+    <h2 id="exercises" data-section="exercises">练习题</h2>
     <ol>
       <li><a href="../../code/ch03_threads/exercises/01_image_invert_starter.cu">01_image_invert_starter.cu</a>：写出灰度图反相 <code>y = 255 - x</code>。</li>
       <li>改 <code>vec_add.cu</code> 的 block 大小为 32、64、128、256、512、1024，记录带宽。哪个最快？</li>
@@ -426,7 +432,7 @@ __launch_bounds__(256, 4)              // 256 thread/block, 想驻留 4 block/SM
 void my_kernel(...) { ... }</code></pre>
 
     <p>编译器据此分配寄存器（256×4 = 1024 thread/SM → 每 thread 最多 64 reg @A100）。
-       如果你的 kernel 用得太多触发 spill 到 local mem，<strong>不加这个 hint 性能可能掉 30%</strong>。生产 kernel 几乎都加。</p>
+       如果实际资源使用超过约束，编译器可能 spill 到 local memory。应比较 ptxas resource report、spill counters 与 kernel 时间，再决定是否添加或调整这个 hint。</p>
 
     <h3>3.8.3 batched indexing（4D+）：LLM 张量布局基本功</h3>
 
@@ -492,14 +498,14 @@ if (t &lt; T) out[t] = compute(...);
 新 (sm_90+):           grid &gt; cluster &gt; block &gt; warp &gt; thread
 </pre>
 
-    <p>cluster 是<strong>2-16 个 block 的组合</strong>，强制调度到同一 GPC（Graphics Processing Cluster，A100 有 7 个 GPC，H100 有 8 个）。cluster 内的 block 之间可以：</p>
+    <p>在 Hopper 上，cluster 最多由 <strong>8 个 block</strong> 组成，并调度到具备 cluster 协作能力的硬件范围内。cluster 内的 block 之间可以：</p>
     <ul>
       <li><strong>共享 shared memory</strong>（distributed shared memory, DSMEM）</li>
       <li><strong>用 mbarrier 同步</strong>（fine-grained barrier）</li>
       <li><strong>互相用 cluster atomic</strong></li>
     </ul>
 
-    <p>本质：<strong>把"shared memory 共享"的边界从 1 个 block 扩到 8-16 个 block</strong>。可用 shared 总量从 228 KB 单 SM 升到 ~2 MB（H100）。</p>
+    <p>本质：把 shared-memory 协作边界从单个 block 扩到最多 8 个 block；可用总量还受每个 block 的动态 shared 配置、occupancy 与实现限制，不能简单按上限相乘承诺容量。</p>
 
     <h3>3.9.2 启动 cluster 的代码</h3>
 
@@ -530,11 +536,11 @@ cudaLaunchKernelEx(&amp;config, my_kernel, args...);</code></pre>
 
     <h3>3.9.3 为什么 cluster 对 LLM 重要</h3>
 
-    <p>FlashAttention v3 / FlashMLA / FlashInfer 等新一代 attention kernel 都用 cluster：</p>
+    <p>部分 FlashAttention、FlashMLA 与 FlashInfer kernel 会用 cluster；是否采用取决于具体架构、tile 与调度实现：</p>
     <ul>
       <li><strong>Producer-Consumer warp specialization</strong>：cluster 内 1 个 block 做 load（producer），另几个 block 做 compute（consumer），通过 DSMEM 传递</li>
       <li><strong>大 tile 突破 shared 上限</strong>：单 block shared 限 228 KB；cluster 4 block 可用 ~900 KB → 装得下 128×128 fp16 tile 三阶段流水</li>
-      <li><strong>同步开销低</strong>：cluster.sync() 比 grid sync 快几个数量级</li>
+      <li><strong>同步范围更局部</strong>：cluster.sync() 只协调 cluster 内 block；与其他同步方案的开销需实测</li>
     </ul>
 
     <h3>3.9.4 Blackwell 的进一步演进</h3>
@@ -551,11 +557,11 @@ cudaLaunchKernelEx(&amp;config, my_kernel, args...);</code></pre>
     <table>
       <tr><th>场景</th><th>用 cluster?</th></tr>
       <tr><td>普通 element-wise / GEMV</td><td>不需要</td></tr>
-      <tr><td>普通 GEMM（M, N 都大）</td><td>可选，收益 5-15%</td></tr>
-      <tr><td>FlashAttention v3+（H100）</td><td><strong>必须</strong>，warp specialization 需要</td></tr>
+      <tr><td>普通 GEMM（M, N 都大）</td><td>可选；按 cluster size、tile 与 occupancy 测量</td></tr>
+      <tr><td>FlashAttention v3+（H100）</td><td>可选；warp specialization 也可在单 CTA 内实现</td></tr>
       <tr><td>长 context（T &gt; 32K）</td><td>推荐，DSMEM 让 tile 更大</td></tr>
-      <tr><td>FA v4 / FlashMLA</td><td><strong>必须</strong></td></tr>
-      <tr><td>fp4 GEMM (Blackwell)</td><td><strong>必须</strong>，2-CTA MMA 强制 cluster</td></tr>
+      <tr><td>FA v4 / FlashMLA</td><td>按实现选择；需要跨 CTA 协作时使用</td></tr>
+      <tr><td>fp4 GEMM (Blackwell)</td><td>可选；2-CTA MMA 路径需要 cluster，也存在非 2-CTA 路径</td></tr>
     </table>
 
     <h3>3.9.6 线程层级速查（2026 版）</h3>
@@ -579,12 +585,473 @@ cudaLaunchKernelEx(&amp;config, my_kernel, args...);</code></pre>
 
     <p>建议路径：本教程 Ch3-Ch12 重点学传统四层（grid/block/warp/thread），实战阶段（Ch12 FA + 实际项目）再补 cluster 层。</p>
 
-    <h2>3.10 常见坑</h2>
+    <h2 id="pitfalls" data-section="pitfalls">常见坑</h2>
     <ul>
       <li>忘记边界 if → 越界写，cudaDeviceSynchronize 报 <code>illegal memory access</code></li>
       <li>block 维度写成 1024×1024 → 总线程数超 1024 上限，启动失败</li>
       <li>2D 索引 row/col 写反 → 性能正确但 cache miss 飙升（下章细讲）</li>
     </ul>
+
+    <h2 id="official-guide">3.11 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
+        <p class="chapter-meta-sub">调度、Thread Block Cluster、Bounds 与 Linearization</p>
+        <div class="callout research">
+          <strong>本节定位</strong>：把 NVIDIA 官方
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
+        </div>
+
+    <h3 id="block-sched">Thread Block 怎么落到 SM 上</h3>
+    <!-- src: PDF Sec 1.2.2.1 "Thread Blocks and Grids", pp. 5-7 -->
+
+    <p>启动 <code>kernel&lt;&lt;&lt;1000, 256&gt;&gt;&gt;()</code> 表示要跑 1000 个 block × 256 thread = 256,000 个 thread。但你的 GPU 只有几十个 SM，每个 SM 同时最多驻留几个 block。GPU 是怎么把 1000 个 block 安排到 SM 上的？</p>
+
+    <h4>三条铁律</h4>
+
+    <ol>
+      <li><strong>一个 block 一旦分配到某个 SM，就一直在那里跑到结束</strong>（不会迁移到别的 SM）。这是为什么 block 内 thread 可以用 shared memory + <code>__syncthreads()</code> 通信——硬件保证它们物理上挤在一起。</li>
+      <li><strong>不同 block 的调度顺序<u>没有保证</u></strong>。block 5 可能比 block 2 先完成。所以 <strong>kernel 代码绝对不能假设 block 之间的执行顺序</strong>。</li>
+      <li><strong>block 之间无法同步</strong>（除了 kernel 结束这个隐式 barrier）。要跨 block 协作必须用 atomic + global memory，或者升级到下面讲的 cluster 层级。</li>
+    </ol>
+
+    <h4>调度流程图解</h4>
+
+    <pre class="mermaid">
+    graph TD
+        subgraph "kernel&lt;&lt;&lt;1000, 256&gt;&gt;&gt;() — 1000 个 block 待调度"
+          Queue["block queue: [B0, B1, B2, ..., B999]"]
+        end
+
+        subgraph "GPU = 40 个 SM"
+          SM0["SM 0<br/>同时跑 [B0, B40, B80]"]
+          SM1["SM 1<br/>同时跑 [B1, B41, B81]"]
+          SMn["SM 39<br/>同时跑 [B39, B79, B119]"]
+        end
+
+        Queue --> SM0
+        Queue --> SM1
+        Queue --> SMn
+        SM0 -.->|"块结束 → 从 queue 取下一个"| Queue
+        SM1 -.-> Queue
+        SMn -.-> Queue
+
+        style Queue fill:#f3f1e8,stroke:#8b1538
+        style SM0 fill:#f3f1e8,stroke:#2f5d3a
+    </pre>
+
+    <p>这种"无依赖 → 任意调度"的设计正是 CUDA 编程模型的核心抽象：<strong>同一份 kernel 代码可以跑在有 1 个 SM 的小卡上，也可以跑在 132 个 SM 的 H100 上，无需改代码，性能自动 scale</strong>。</p>
+
+    <h4>occupancy：每个 SM 能并发跑几个 block</h4>
+
+    <p>每个 SM 同时驻留的 block 数受三种资源约束（取最小值）：</p>
+
+    <table>
+      <tr><th>资源</th><th>每 block 用量</th><th>SM 总量 (A100 / sm_80)</th><th>能驻几个 block</th></tr>
+      <tr><td>thread 数</td><td>block 大小</td><td>2048 thread / SM</td><td>2048 / blockDim</td></tr>
+      <tr><td>register</td><td>kernel 编出来的每 thread 寄存器数 × block 大小</td><td>65536 reg / SM</td><td>65536 / (regs × blockDim)</td></tr>
+      <tr><td>shared memory</td><td>kernel 静态 + 动态 shared 用量</td><td>164 KB / SM (A100)</td><td>164KB / smem_per_block</td></tr>
+    </table>
+
+    <p>举例：A100 上 kernel block=256 thread，每 thread 32 寄存器，每 block 用 16 KB shared：</p>
+
+    <ul>
+      <li>thread 上限：2048 / 256 = 8 blocks</li>
+      <li>register 上限：65536 / (32 × 256) = 8 blocks</li>
+      <li>shared 上限：164 / 16 = 10 blocks</li>
+      <li><strong>最小值 = 8 blocks/SM</strong></li>
+    </ul>
+
+    <p>A100 有 108 SM → 8 × 108 = 864 blocks 同时驻留 → 你启动 1000 block 时，有 864 个在跑，136 个在 queue 里等。</p>
+
+    <h4>动手查 occupancy</h4>
+
+    <pre><code class="language-cpp">// 查 my_kernel 在当前 GPU 上每 SM 能驻几个 block
+    int active_blocks;
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+        &amp;active_blocks,
+        my_kernel,
+        /*blockSize=*/256,
+        /*dynamicSmemBytes=*/0);
+    printf("Active blocks per SM: %d\n", active_blocks);
+
+    // 让 runtime 帮你选 occupancy 最高的 block size
+    int min_grid, best_block;
+    cudaOccupancyMaxPotentialBlockSize(
+        &amp;min_grid, &amp;best_block, my_kernel, 0, 0);
+    printf("Optimal block size: %d\n", best_block);</code></pre>
+
+    <div class="callout tip">
+      <strong>occupancy 不是越高越好</strong>。压低每 thread 的寄存器预算可能触发 spill；较低 occupancy 也可能借助 ILP 与数据复用获益。第 5、8 章用 Nsight 同时看 occupancy、spill、stall 与时间。
+    </div>
+
+    <h4>"罕见情况"：CUDA Dynamic Parallelism 下 block 可被换出</h4>
+
+    <p>PDF Sec 1.2.2.1 脚注 1 提到：使用 CUDA Dynamic Parallelism（kernel 内启动新 kernel）时，block 状态可能被保存到 GPU 内存、SM 临时让位给新的 block。本教程不深入 DP，知道有这个例外即可——绝大多数情况下"block 一旦分配到 SM 就跑完"成立。</p>
+
+
+    <h3 id="cluster">Thread Block Cluster：CC 9.0+ 的新层级</h3>
+    <!-- src: PDF Sec 1.2.2.1.1 "Thread Block Clusters" + Sec 2.1.10 + 2.1.10.1, pp. 7, 34 -->
+
+    <p>3.9 节会讲 cluster 怎么在 LLM 里被前沿用法盘活。本节先把"cluster 是什么、CUDA 13 怎么写"作为标准知识点讲清——它已经是 H100/B200 上的<strong>编程模型一部分</strong>，不再是研究前沿。</p>
+
+    <h4>层级图（更新版）</h4>
+
+    <pre><code>旧 (sm_80 及更早):     grid &gt; block &gt; warp &gt; thread
+    新 (sm_90+):           grid &gt; cluster &gt; block &gt; warp &gt; thread
+                                  └── 可选的中间层，1-8 个 block
+    </code></pre>
+
+    <h4>cluster 的硬件约束</h4>
+
+    <ul>
+      <li>cluster 内最多 <strong>8 个 block</strong>（portable），某些大配置可到 16</li>
+      <li>cluster 内所有 block <strong>必须同时驻留在同一个 GPC</strong>（Graphics Processing Cluster，H100 有 8 个 GPC，每 GPC 16 SM）</li>
+      <li>cluster 内的 block 之间可以：
+        <ul>
+          <li><strong>cluster.sync()</strong> —— 跨 block 的硬件 barrier</li>
+          <li><strong>访问彼此的 shared memory</strong>（distributed shared memory, DSMEM）</li>
+          <li>用 <strong>cluster atomic</strong> 协调</li>
+        </ul>
+      </li>
+    </ul>
+
+    <h4>启动 cluster：两种方式</h4>
+
+    <p><strong>方式 A：编译期固定（用 <code>__cluster_dims__</code> 属性）</strong></p>
+
+    <pre><code class="language-cpp">// Kernel 定义时锁死 cluster 大小为 2×1×1
+    __global__ void __cluster_dims__(2, 1, 1)
+    cluster_kernel(float* in, float* out) {
+        /* ... */
+    }
+
+    int main() {
+        // 用普通 triple chevron 启动, grid 必须能整除 cluster 大小
+        dim3 grid(N / 16, N / 16);   // 假设 grid.x 能被 2 整除
+        dim3 block(16, 16);
+        cluster_kernel&lt;&lt;&lt;grid, block&gt;&gt;&gt;(in, out);
+    }</code></pre>
+
+    <p><strong>方式 B：运行时动态（用 <code>cudaLaunchKernelEx</code>）</strong></p>
+
+    <pre><code class="language-cpp">__global__ void cluster_kernel(float* in, float* out) {
+        /* 没有 __cluster_dims__ 属性, 可在启动时改 */
+    }
+
+    int main() {
+        cudaLaunchConfig_t config = {};
+        config.gridDim = dim3(N/16, N/16);
+        config.blockDim = dim3(16, 16);
+
+        cudaLaunchAttribute attr;
+        attr.id = cudaLaunchAttributeClusterDimension;
+        attr.val.clusterDim = {2, 1, 1};       // ← 启动时决定
+        config.attrs = &amp;attr;
+        config.numAttrs = 1;
+
+        cudaLaunchKernelEx(&amp;config, cluster_kernel, in, out);
+    }</code></pre>
+
+    <h4>cluster 内部协作：用 Cooperative Groups API</h4>
+
+    <pre><code class="language-cpp">#include &lt;cooperative_groups.h&gt;
+    namespace cg = cooperative_groups;
+
+    __global__ void __cluster_dims__(2, 1, 1)
+    histogram_kernel(int* bins, int n_bins_per_block, int* input, size_t array_size) {
+        extern __shared__ int smem[];
+        cg::cluster_group cluster = cg::this_cluster();
+
+        int my_rank = cluster.block_rank();        // 这个 block 在 cluster 中第几, 0 或 1
+        int cluster_size = cluster.dim_blocks().x; // 2
+
+        // 初始化自己的 shared
+        for (int i = threadIdx.x; i &lt; n_bins_per_block; i += blockDim.x)
+            smem[i] = 0;
+
+        cluster.sync();   // ← cluster 级 barrier, 等所有 block 都把 shared 清零
+
+        // 处理 input, 但 bin 可能跨 block:
+        for (int i = blockIdx.x * blockDim.x + threadIdx.x;
+             i &lt; array_size; i += blockDim.x * gridDim.x) {
+            int bin_id = input[i];
+            int target_block = bin_id / n_bins_per_block;
+            int local_offset = bin_id % n_bins_per_block;
+
+            // 找到 target_block 的 shared memory 地址 (跨 block 写!)
+            int* peer_smem = cluster.map_shared_rank(smem, target_block);
+            atomicAdd(peer_smem + local_offset, 1);
+        }
+
+        cluster.sync();   // 等所有 atomic 完成
+
+        // 把本 block 的 shared 写回 global
+        int* my_bins = bins + my_rank * n_bins_per_block;
+        for (int i = threadIdx.x; i &lt; n_bins_per_block; i += blockDim.x)
+            atomicAdd(&amp;my_bins[i], smem[i]);
+    }</code></pre>
+
+    <p>这段代码（PDF Sec 2.2.3.8 节简化版）展示了 cluster 的核心价值：把 shared-memory 协作范围从单个 block 扩到多个 block。直方图 bin 装不进单 block shared 时，可实验 DSMEM atomic，并与 global atomic 在同一硬件上比较。</p>
+
+    <h4>什么时候用 cluster</h4>
+
+    <table>
+      <tr><th>场景</th><th>用 cluster?</th><th>为什么</th></tr>
+      <tr><td>vec_add、element-wise</td><td>不用</td><td>无 block 间通信需求</td></tr>
+      <tr><td>普通 GEMM</td><td>可选</td><td>大 tile 时按 DSMEM traffic 与时间验证</td></tr>
+      <tr><td>histogram (大 bin)</td><td><strong>推荐</strong></td><td>用 DSMEM 避免 global atomic</td></tr>
+      <tr><td>FlashAttention v3+ on H100</td><td><strong>必须</strong></td><td>warp specialization 需要 cluster 同步</td></tr>
+      <tr><td>2-CTA MMA on Blackwell</td><td><strong>必须</strong></td><td>硬件指令要求</td></tr>
+    </table>
+
+    <div class="callout warn">
+      <strong>编译期 vs 运行时 cluster 大小不能同时指定</strong>：若 kernel 已经声明 <code>__cluster_dims__</code>，再用 <code>cudaLaunchAttributeClusterDimension</code> 会冲突。运行时变化场景（同一 kernel 不同 cluster 大小）不要写 <code>__cluster_dims__</code>。
+    </div>
+
+
+    <h3>3.3.x 边界检查的工业惯例：<code>cuda::ceil_div</code> 与 launch 模板</h3>
+    <!-- src: PDF Sec 2.1.2.3.1 "Bounds Checking", pp. 19-21 -->
+
+    <p>3.3 节给了边界检查的最小版本。生产代码里还有几个细节值得加进来。</p>
+
+    <h4>1) 用 CCCL 的 <code>cuda::ceil_div</code> 替代手写</h4>
+
+    <p>CUDA Core Compute Library (CCCL) 自带的工具函数，含义自解释：</p>
+
+    <pre><code class="language-cpp">#include &lt;cuda/cmath&gt;
+
+    int threads = 256;
+    int blocks = cuda::ceil_div(N, threads);   // 比手写 (N + 255) / 256 清楚
+    my_kernel&lt;&lt;&lt;blocks, threads&gt;&gt;&gt;(d_x, N);</code></pre>
+
+    <p>避免手写有两个好处：① 不容易写错（<code>(N - 1) / threads + 1</code> 在 N=0 时会出 bug，<code>cuda::ceil_div</code> 处理了边界）；② 代码可读性更高，code review 时一眼看懂意图。</p>
+
+    <h4>2) 不只要 <code>if (i &lt; n)</code>，还要避免 thread 浪费</h4>
+
+    <p>当前 vec_add 的写法是"启动稍多 thread，多余的直接 return"：</p>
+
+    <pre><code class="language-cpp">__global__ void vec_add(float* a, float* b, float* c, int n) {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i &lt; n) {                       // ← 多余 thread 在这里被屏蔽
+            c[i] = a[i] + b[i];
+        }
+    }</code></pre>
+
+    <p>这是<strong>正确</strong>的代价分析：</p>
+
+    <ul>
+      <li>多启动 &lt;= 255 个 idle thread（最后一个 block 内），可以接受</li>
+      <li>但<strong>千万不要</strong>启动一整个全是 idle thread 的 block</li>
+    </ul>
+
+    <p>例：N = 1000, block_size = 256 → grid = ceil(1000/256) = 4 → 4 个 block × 256 = 1024 thread，其中 24 个 idle。OK。</p>
+
+    <p>反例：N = 1000, block_size = 1024 → grid = 1 → 仅 1 个 block，1024 - 1000 = 24 thread idle。也 OK。</p>
+
+    <p><strong>真坑</strong>：grid-stride loop 误用</p>
+
+    <pre><code class="language-cpp">// 错: 启动 100000 个 block 来处理 N=100 数据
+    int blocks = 100000;
+    vec_add_grid_stride&lt;&lt;&lt;blocks, 256&gt;&gt;&gt;(a, b, c, 100);
+    // → 99999 个 block 进 kernel 后发现没活干, 直接 exit
+    // → kernel launch overhead 暴增 → 性能崩</code></pre>
+
+    <h4>3) launch 配置模板</h4>
+
+    <p>本教程的 <code>code/common/cuda_utils.h</code> 提供一个标准模板，保证 ① 用 <code>cuda::ceil_div</code>，② 不浪费 block：</p>
+
+    <pre><code class="language-cpp">// 推荐的 launch helper
+    inline dim3 launch_grid_1d(size_t n, int block_size) {
+        return dim3(static_cast&lt;unsigned&gt;(cuda::ceil_div(n, (size_t)block_size)));
+    }
+
+    inline dim3 launch_grid_2d(size_t rows, size_t cols, int bx, int by) {
+        return dim3(static_cast&lt;unsigned&gt;(cuda::ceil_div(cols, (size_t)bx)),
+                    static_cast&lt;unsigned&gt;(cuda::ceil_div(rows, (size_t)by)));
+    }
+
+    // 使用:
+    dim3 grid = launch_grid_1d(N, 256);
+    vec_add&lt;&lt;&lt;grid, 256&gt;&gt;&gt;(d_a, d_b, d_c, N);</code></pre>
+
+    <h4>4) <code>__restrict__</code> 提示别名分析</h4>
+
+    <p>kernel 参数加 <code>__restrict__</code> 告诉编译器"这些指针不重叠"，能让编译器更激进地复用寄存器、合并 load：</p>
+
+    <pre><code class="language-cpp">__global__ void vec_add(
+        const float* __restrict__ a,
+        const float* __restrict__ b,
+        float*       __restrict__ c,
+        int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i &lt; n) c[i] = a[i] + b[i];
+    }</code></pre>
+
+    <p><code>__restrict__</code> 可帮助编译器排除 alias 并做更积极的 load reuse，但收益依赖 kernel。只在调用方确实满足不别名契约时使用，并通过 SASS/load count 与计时验证。</p>
+
+    <div class="callout warn">
+      <code>__restrict__</code> 是<strong>程序员的承诺</strong>，编译器不检查。如果你撒谎（两个指针实际指向重叠内存），结果未定义。本教程的 vec_add 不会重叠所以安全；alias 场景（如 in-place reduce）<strong>绝对不要</strong>加 restrict。
+    </div>
+
+
+    <h4>3.8.x device 函数：把 kernel 拆成可复用的辅助函数</h4>
+    <!-- src: PDF Sec 2.1.8 "Device and Host Functions", pp. 33 -->
+
+    <p>kernel 越写越长之后，必然想把"算 attention score"、"做 softmax 归一化"等步骤拆成小函数。CUDA 提供 <code>__device__</code> 修饰符让你写"只在 device 上跑的辅助函数"。</p>
+
+    <pre><code class="language-cpp">// 1) 一个普通的 device 函数 (只能从 device 调用)
+    __device__ inline float silu(float x) {
+        return x / (1.0f + __expf(-x));
+    }
+
+    // 2) 让 host 也能用 (双重编译, 经常用于参考实现 + 单元测试)
+    __host__ __device__ inline int compute_offset(int b, int h, int t, int B, int H) {
+        return ((b * H + h) * T + t);
+    }
+
+    // 3) kernel 调用 device 函数
+    __global__ void ffn_kernel(float* x, int n) {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i &lt; n) x[i] = silu(x[i]);     // ← 调用 device 函数
+    }
+
+    // 4) device 函数也能调用其它 device 函数
+    __device__ float mlp_forward(float x, float w1, float w2) {
+        float h = silu(x * w1);            // ← 递归调用
+        return h * w2;
+    }</code></pre>
+
+    <h4>跨 .cu 文件调用 device 函数：separate compilation</h4>
+
+    <p>默认 nvcc 是 <strong>whole-program compilation</strong>：所有 device 函数必须在<strong>同一个 .cu 文件</strong>里。想跨文件调用就要开 separate compilation：</p>
+
+    <pre><code class="language-bash"># definition.cu 定义了一个 __device__ 函数
+    # example.cu 想 extern 调用它
+
+    nvcc -dc -arch=sm_80 definition.cu -o definition.o   # -dc = device compile
+    nvcc -dc -arch=sm_80 example.cu    -o example.o
+    nvcc -arch=sm_80 definition.o example.o -o app        # 链接</code></pre>
+
+    <pre><code class="language-cpp">// definition.cu
+    __device__ int device_function() { return 10; }
+    extern __device__ int device_variable = 5;
+
+    // example.cu
+    extern __device__ int device_function();      // 声明
+    extern __device__ int device_variable;        // 注意: const 变量必须用 extern
+
+    __global__ void k() {
+        int x = device_function();
+        int y = device_variable;
+    }</code></pre>
+
+    <div class="callout warn">
+      <strong>CUDA 13 行为变化</strong>：从 CUDA 13.0 起，<code>__global__</code> 函数和 <code>__device__/__constant__/__managed__</code> 变量<strong>默认变成 internal linkage</strong>（C++ 里的 <code>static</code> 语义）。要跨文件用必须显式 <code>extern</code>。老代码升 CUDA 13 后这是高发坑。
+    </div>
+
+    <h4>Link-Time Optimization (LTO) 弥补 separate compilation 的性能损失</h4>
+
+    <p>separate compilation 可能限制跨 translation unit 的 inline 与优化。需要比较相同代码的普通链接和 LTO build，再决定编译时间与运行时收益是否值得：</p>
+
+    <pre><code class="language-bash">nvcc -dc -dlto -arch=sm_80 definition.cu -o definition.o
+    nvcc -dc -dlto -arch=sm_80 example.cu    -o example.o
+    nvcc -dlto -arch=sm_80 definition.o example.o -o app</code></pre>
+
+    <p>代价：链接时间显著增加（大项目可能慢 30s+）。本教程不开 LTO（每章独立编译，单文件足够），生产框架普遍开。</p>
+
+    <h4>本仓库实战：什么时候拆成 device 函数</h4>
+
+    <table>
+      <tr><th>场景</th><th>建议</th></tr>
+      <tr><td>多个 kernel 复用同一段 5-20 行的计算</td><td>拆 <code>__device__ inline</code> 函数</td></tr>
+      <tr><td>kernel 内重复的 index 计算（多维张量）</td><td>拆 <code>__host__ __device__</code> helper struct（见 3.8.3）</td></tr>
+      <tr><td>同一个公式 host 和 device 都要算（参考实现验证）</td><td>拆 <code>__host__ __device__</code> 模板函数</td></tr>
+      <tr><td>kernel 很大但只在某一个 .cu 文件里用</td><td><strong>不要</strong>拆 separate compilation，浪费 build 时间</td></tr>
+    </table>
+
+    <div class="callout tip">
+      本仓库 <code>code/common/cuda_utils.h</code> 提供了一些标准 <code>__device__ inline</code> 工具（如 warp reduce、ceil div）。第 7、10 章会大量复用。
+    </div>
+
+
+    <h4>3.2.9 2D / 3D block 内 thread 的线性化与 warp 编号</h4>
+    <!-- src: PDF Sec 2.2.2 "Thread Hierarchy" + 1.2.2.2 "Warps and SIMT", pp. 7, 35 -->
+
+    <p>3.2.8 跑代码看到了"每 32 thread 一个 warp"。但 2D / 3D block 内 thread 是怎么排成线性序列、谁和谁同 warp 的？规则简单但重要——它决定了你写 2D kernel 时哪个维度该放 .x。</p>
+
+    <h4>线性化规则</h4>
+
+    <p>block 内的 thread 用 <code>(threadIdx.x, threadIdx.y, threadIdx.z)</code> 三元组标识。硬件把它们按 <strong>x 最快、z 最慢</strong> 的顺序线性化成 <code>linear_tid</code>：</p>
+
+    <pre><code class="language-cpp">int linear_tid = threadIdx.x
+                   + threadIdx.y * blockDim.x
+                   + threadIdx.z * blockDim.x * blockDim.y;
+
+    int warp_id = linear_tid / 32;     // 我属于第几个 warp (block 内)
+    int lane_id = linear_tid % 32;     // 我在 warp 内的 lane (0-31)</code></pre>
+
+    <h4>例：block (32, 8, 1) 共 256 thread</h4>
+
+    <pre><code>linear_tid = 0..31:    threadIdx = (0..31, 0, 0)  → warp 0
+    linear_tid = 32..63:   threadIdx = (0..31, 1, 0)  → warp 1
+    linear_tid = 64..95:   threadIdx = (0..31, 2, 0)  → warp 2
+    ...
+    linear_tid = 224..255: threadIdx = (0..31, 7, 0)  → warp 7
+
+    → 同一行 (固定 y, x 变化) 的 32 个 thread 构成一个 warp
+    → block 共 8 行 → 8 个 warp</code></pre>
+
+    <h4>例：block (8, 32, 1) 共 256 thread</h4>
+
+    <pre><code>linear_tid = 0..7:     threadIdx = (0..7,  0, 0)
+    linear_tid = 8..15:    threadIdx = (0..7,  1, 0)
+    linear_tid = 16..23:   threadIdx = (0..7,  2, 0)
+    linear_tid = 24..31:   threadIdx = (0..7,  3, 0)
+
+    → 第一个 warp 横跨了 y=0..3 四行
+    → 完全没有 "同一行的 32 thread 在同一 warp" 的结构</code></pre>
+
+    <h4>为什么这件事关乎性能</h4>
+
+    <p>row-major 数组里，<strong>同一行的相邻元素在内存里连续</strong>。如果你的 kernel 是 <code>data[row][col]</code> 访问，希望 <strong>同一 warp 的 32 个 thread 读 32 个相邻 col</strong>（这样硬件能合并成 1 次 128 字节 memory transaction，叫 coalesced access）。</p>
+
+    <table>
+      <tr><th>block 维度</th><th>访问 <code>data[row][col]</code> 的 coalesce 情况</th></tr>
+      <tr><td>(32, 8)，让 x → col</td><td>同 warp 32 thread 读 32 个相邻 col → <strong>完美 coalesce</strong></td></tr>
+      <tr><td>(8, 32)，让 x → col</td><td>同 warp 横跨 4 行 → 跳着读 → <strong>4× 内存事务</strong></td></tr>
+      <tr><td>(32, 8)，但你写成 x → row, y → col</td><td>同 warp 沿 row 跳步访问 → 每个 lane 可能落入不同 transaction</td></tr>
+    </table>
+
+    <p>这就是为什么 3.2.4 节强调让 <code>.x</code> 对应连续维。第 5 章会用 Nsight 对比 transaction 数、requested/actual bytes 与 kernel 时间；差异由数据类型、leading dimension、cache 和硬件共同决定。</p>
+
+    <div class="callout tip">
+      <strong>记忆方法</strong>：永远让 <strong>"内存中相邻的维度"</strong> 对应 <strong>"threadIdx.x"</strong>。row-major 数组里 col 最快变 → x 走 col；col-major（Fortran / cuBLAS 默认）里 row 最快变 → x 走 row。
+    </div>
+
+    <h4>kernel 内查 warp_id / lane_id 的标准写法</h4>
+
+    <pre><code class="language-cpp">// 1D block:
+    int lane_id = threadIdx.x % 32;
+    int warp_id = threadIdx.x / 32;
+
+    // 通用 (2D / 3D block):
+    int linear_tid = threadIdx.x + threadIdx.y * blockDim.x
+                   + threadIdx.z * blockDim.x * blockDim.y;
+    int lane_id = linear_tid % 32;
+    int warp_id = linear_tid / 32;
+
+    // 或者用 cooperative groups (更可读)
+    #include &lt;cooperative_groups.h&gt;
+    namespace cg = cooperative_groups;
+    auto warp = cg::tiled_partition&lt;32&gt;(cg::this_thread_block());
+    int lane_id = warp.thread_rank();   // 0-31
+    // warp_id 需要自己算: warp_id = linear_tid / 32</code></pre>
+
+    <p>第 7 章 reduction、第 10 章 softmax 都会大量用到这些 ID。</p>
+
+    <h2 id="next" data-section="next">下一章导览</h2>
+    <p>第 4 章进入 SM、warp scheduler、divergence 与 occupancy，解释这些索引最终如何映射到硬件执行。</p>
 
     <nav class="chapter-nav">
       <a class="prev" href="../ch02-hello/index.html"><span class="label">上一章</span>← 02 · Hello CUDA</a>

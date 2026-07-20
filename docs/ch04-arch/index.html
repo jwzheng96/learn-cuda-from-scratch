@@ -15,14 +15,14 @@
       <ol start="5"><li><a href="../ch05-memory/index.html">内存层级</a></li><li><a href="../ch06-tile/index.html">Shared Memory & Tile</a></li><li><a href="../ch07-reduce/index.html">Reduction & Scan</a></li><li><a href="../ch08-async/index.html">性能分析与异步</a></li></ol>
       <div class="stage">C · LLM</div>
       <ol start="9"><li><a href="../ch09-gemm/index.html">GEMM 深入</a></li><li><a href="../ch10-softmax/index.html">Softmax & Norm</a></li><li><a href="../ch11-attention/index.html">Attention 入门</a></li><li><a href="../ch12-flashattn/index.html">FlashAttention</a></li><li><a href="../ch13-llm-parts/index.html">LLM 必备零件</a></li><li><a href="../ch14-mini-llm/index.html">Capstone Mini-LLM</a></li></ol>
-      <div class="stage">附录</div><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
+      <div class="stage">D · 推理引擎基础</div><ol start="15"><li><a href="../ch15-profiling/index.html">GPU Profiling 实战</a></li></ol><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
     </nav>
   </aside>
   <main>
     <h1>第 4 章 · GPU 硬件架构</h1>
     <div class="chapter-meta"><span>⏱️ 50 分钟</span><span>🎯 看懂 SM 内部</span><span>📂 code/ch04_arch/</span></div>
 
-    <h2>学习目标</h2>
+    <h2 id="goals" data-section="goals">学习目标</h2>
     <ul>
       <li>理解 SM 内部结构：CUDA core / Tensor Core / 寄存器堆 / shared mem</li>
       <li>掌握 <span class="term" data-en="SIMT">SIMT</span> 执行模型与 <span class="term" data-en="warp divergence">warp divergence</span></li>
@@ -30,7 +30,11 @@
       <li>看完知道 Volta → Ampere → Hopper 在 Tensor Core 上的演进</li>
     </ul>
 
-    <h2>4.1 SM 解剖图</h2>
+    <h2 id="prerequisites" data-section="prerequisites">前置知识</h2>
+    <p>已完成 Ch03，能计算 thread 的全局索引，并理解 block、warp 与 lane 的基本关系。</p>
+
+    <h2 id="concepts" data-section="concepts">核心概念</h2>
+    <h3>4.1 SM 解剖图</h3>
     <p>A100 (Ampere) 上有 108 个 SM，每个 SM 内部长这样：</p>
     <img src="../assets/diagrams/sm.svg" alt="SM 内部结构图" style="width:100%; max-width:780px">
     <noscript><p>（如果看不到 SVG 图，请用浏览器直接打开 <a href="../assets/diagrams/sm.svg">sm.svg</a>）</p></noscript>
@@ -64,7 +68,8 @@ graph LR
     <p>SM 同时持有多个 warp（最多 64 个）。每周期硬件挑一个 ready 的 warp 发射指令。
        <strong>当某个 warp 在等 global memory（几百周期），SM 切到别的 warp 干活</strong>——这就是"GPU 用并行隐藏延迟"。</p>
 
-    <h2 id="divergence">4.3 Warp Divergence — 同 warp 走两条路</h2>
+    <h2 id="code" data-section="code">关键代码</h2>
+    <h3 id="divergence">4.3 Warp Divergence — 同 warp 走两条路</h3>
     <p>如果 warp 内 32 个 thread 走了 if/else 两支：</p>
 <pre><code class="language-cpp">if (threadIdx.x &amp; 1) {        // 偶数 lane 走 else，奇数 lane 走 if
     x = x * 2;
@@ -73,12 +78,12 @@ graph LR
 }</code></pre>
     <p>硬件没办法同时执行两条不同的指令，所以它<strong>串行</strong>跑两遍：先让走 if 的 lane 干活（else 的 lane 掩码屏蔽），再切到 else 的 lane。代价 = 两支的耗时之和。</p>
 
-    <p>实测：跑 <a href="../../code/ch04_arch/warp_divergence.cu">warp_divergence.cu</a>（T4 典型输出）：</p>
-<pre><code>uniform   (warp-aligned branch) : 5.412 ms
-divergent (lane-aligned branch) : 10.873 ms
-slowdown                        : 2.01x</code></pre>
+    <p>运行 <a href="../../code/ch04_arch/warp_divergence.cu">warp_divergence.cu</a>，先核对两种布局输出一致，再记录目标 GPU 的时间：</p>
+<pre><code>uniform   (warp-aligned branch) : TODO(on GPU)
+divergent (lane-aligned branch) : TODO(on GPU)
+slowdown                        : TODO(on GPU)</code></pre>
 
-    <p>差不多刚好 2 倍——因为两支几乎等长。如果 if 的工作量远大于 else，divergent 损失会更隐蔽（执行时间被 if 主导，不再是简单的 2×）。</p>
+    <p>两支工作量接近时，divergence 会让 warp 分别执行两条路径；实际代价还受指令、访存与编译器 predication 影响，必须实测。</p>
 
     <div class="callout">
       <strong>💡 规避策略：</strong> 让分支条件与 <code>threadIdx.x / 32</code>（warp id）对齐，或者干脆用 <code>?:</code> 让两边都算然后选一个（前提是两边都很便宜）。在 attention mask 这种场景里，常见做法是<strong>填 -∞</strong> 而不是 if-skip。
@@ -102,11 +107,12 @@ slowdown                        : 2.01x</code></pre>
 
     <div class="callout warn">
       <strong>⚠️ 高 occupancy ≠ 高性能。</strong>
-      Volta 之后的架构有 ILP（指令级并行）和大寄存器优化，很多高性能 kernel 只跑 25-50% occupancy。
-      FlashAttention v2 就是典型——故意用大量寄存器换更少的内存访问。
+      ILP、寄存器复用和 occupancy 会互相制约。高性能 kernel 不一定追求最大 occupancy；
+      FlashAttention 一类 kernel 也可能用更多寄存器换取更少的内存访问。
     </div>
 
-    <h2>4.5 架构演进 (5 分钟扫盲)</h2>
+    <h2 id="output" data-section="output">运行结果</h2>
+    <h3>4.5 架构演进 (5 分钟扫盲)</h3>
     <table>
       <tr><th>架构</th><th>SM</th><th>关键创新</th><th>Tensor Core</th><th>典型卡</th></tr>
       <tr><td>Volta</td><td>sm_70</td><td>引入 Tensor Core (fp16 MMA)</td><td>1st gen, 64 FMA/cycle</td><td>V100</td></tr>
@@ -114,15 +120,16 @@ slowdown                        : 2.01x</code></pre>
       <tr><td>Ampere</td><td>sm_80/86</td><td>tf32, bf16, async copy (<code>cp.async</code>), 稀疏</td><td>3rd gen, 256 FMA/cycle</td><td>A100, RTX 30</td></tr>
       <tr><td>Ada</td><td>sm_89</td><td>FP8 (E4M3/E5M2), SER</td><td>4th gen</td><td>L40, RTX 40</td></tr>
       <tr><td>Hopper</td><td>sm_90</td><td>TMA (硬件张量加载), DPX, async warpgroup MMA, 分布式共享内存</td><td>4th gen</td><td>H100</td></tr>
-      <tr><td>Blackwell</td><td>sm_100</td><td>FP4, 第二代 Transformer Engine</td><td>5th gen</td><td>B100/B200</td></tr>
+      <tr><td>Blackwell</td><td>sm_100</td><td>FP4, 第二代 Transformer Engine</td><td>5th gen</td><td>B200 / GB200</td></tr>
+      <tr><td>Blackwell Ultra</td><td>按具体 SKU 核验</td><td>288 GB HBM3e, attention acceleration</td><td>5th gen</td><td>B300 / GB300</td></tr>
     </table>
 
     <p>对 LLM 推理重要程度（粗略）：</p>
     <ul>
-      <li><strong>Tensor Core</strong>（Volta 起）→ GEMM 加速 8×+</li>
+      <li><strong>Tensor Core</strong>（Volta 起）→ 为支持的数据类型与 shape 提供专用 MMA 路径</li>
       <li><strong>bf16</strong>（Ampere）→ 训练 / 推理动态范围大</li>
       <li><strong><code>cp.async</code></strong>（Ampere）→ 让 shared memory 加载与计算重叠，FlashAttention 的基础</li>
-      <li><strong>FP8</strong>（Hopper/Ada）→ 推理吞吐再翻倍</li>
+      <li><strong>FP8</strong>（Hopper/Ada）→ 降低输入字节并启用对应 Tensor Core 路径；端到端吞吐需按模型与硬件实测</li>
       <li><strong>TMA</strong>（Hopper）→ kernel 不再手写 load 循环，硬件批量搬运 tile</li>
     </ul>
 
@@ -205,7 +212,7 @@ sudo nvidia-smi -rgc</code></pre>
 
     <h3>4.6.4 nvidia-smi 读图：理解每列</h3>
 
-<pre><code>+---------------------------------------------------------------------------------------+
+<pre data-evidence="exercise"><code>+---------------------------------------------------------------------------------------+
 | NVIDIA-SMI 535.86.05    Driver Version: 535.86.05    CUDA Version: 12.2     |   ← 驱动 + 驱动支持的最高 CUDA
 |-----------------------------------------+----------------------+----------------------+
 | GPU  Name        Persistence-M | Bus-Id        Disp.A | Volatile Uncorr. ECC |
@@ -218,10 +225,10 @@ sudo nvidia-smi -rgc</code></pre>
 +-----------------------------------------+----------------------+----------------------+
 
 要关注的字段:
-- Persistence-M = On    省每次 cuInit 的 ~3 秒延迟 (生产服务必开: sudo nvidia-smi -pm 1)
+- Persistence-M = On    避免重复初始化开销（是否启用按部署策略决定）
 - Pwr 72W/400W         功耗远低于 cap → mem-bound 或 launch 等
 - 1234MiB/81920MiB     显存占用 (有时是其他进程, nvidia-smi 看不到 driver 占用)
-- GPU-Util 45%         <strong>注意陷阱: 100% 不代表算力跑满</strong>
+- GPU-Util 45%         <strong>注意陷阱: 高 GPU-Util 不代表算力跑满</strong>
 - MIG M. Disabled      MIG 未开</code></pre>
 
     <p>看进程占了多少：</p>
@@ -238,7 +245,8 @@ nvidia-smi --query-compute-apps=pid,used_memory --format=csv</code></pre>
       <tr><td>Ampere sm_86</td><td>A10 / RTX 30</td><td>fp16 TC 大幅强化</td><td>推理中端</td></tr>
       <tr><td>Ada sm_89</td><td>L40S / RTX 4090</td><td><strong>FP8</strong> + 更多 fp16 算力</td><td>消费推理 / 边缘</td></tr>
       <tr><td>Hopper sm_90</td><td>H100 / H200</td><td><strong>TMA / wgmma / DPX / Transformer Engine</strong></td><td>训练顶配, 长 context 推理</td></tr>
-      <tr><td>Blackwell sm_100</td><td>B100 / B200 / GB200</td><td><strong>FP4</strong> / TC 第 5 代</td><td>2025 起最新</td></tr>
+      <tr><td>Blackwell sm_100</td><td>B200 / GB200</td><td><strong>FP4</strong> / TC 第 5 代</td><td>180 GB 与 186 GB SKU 分开核验</td></tr>
+      <tr><td>Blackwell Ultra</td><td>B300 / GB300</td><td><strong>288 GB HBM3e</strong> / attention acceleration</td><td>2026-07 当前产品</td></tr>
     </table>
 
     <p><strong>对 LLM 推理来说最大的几次跳跃</strong>：</p>
@@ -246,7 +254,7 @@ nvidia-smi --query-compute-apps=pid,used_memory --format=csv</code></pre>
       <li>Volta → Turing：消费端有了 TC，inference 落地变现实</li>
       <li>Turing → Ampere：cp.async 让 FlashAttention 成为可能</li>
       <li>Ampere → Hopper：TMA + Transformer Engine + fp8 让 100B+ 模型可服务</li>
-      <li>Hopper → Blackwell：fp4 让超大模型推理成本再降 2-3×</li>
+      <li>Hopper → Blackwell：NVFP4、TMEM 与更大的内存系统改变推理优化空间；成本要按质量、SLO 与真实 workload 测量</li>
     </ol>
 
     <p>选 GPU 的时候，对应到你的模型规模和 latency 要求查上表。</p>
@@ -257,16 +265,15 @@ nvidia-smi --query-compute-apps=pid,used_memory --format=csv</code></pre>
 
     <p>Blackwell（sm_100）是 Hopper 之后的下一代，2024 末发布，2025 大规模量产。结构变化比 Ampere→Hopper 更激进：</p>
 
-    <table>
+    <table data-evidence="official">
+      <caption>来源：<a href="https://docs.nvidia.com/cuda/blackwell-tuning-guide/" target="_blank">NVIDIA Blackwell Tuning Guide</a> 与各 SKU 官方规格。</caption>
       <tr><th>特性</th><th>Hopper (H100)</th><th>Blackwell (B200)</th><th>变化</th></tr>
       <tr><td>制程</td><td>TSMC 4N</td><td>TSMC 4NP, <strong>dual-die</strong></td><td>双 die 通过 NV-HBI 10 TB/s 互联</td></tr>
       <tr><td>晶体管</td><td>80B</td><td>208B（2 die 各 104B）</td><td>2.6×</td></tr>
-      <tr><td>SM 数</td><td>132</td><td>148 (× 2 die = 296)</td><td>2.2× 总数</td></tr>
-      <tr><td>HBM</td><td>80 GB HBM3</td><td>192 GB HBM3e</td><td>容量 2.4×, 带宽 1.7×</td></tr>
-      <tr><td>HBM 带宽</td><td>3.4 TB/s</td><td>8 TB/s</td><td>对 LLM decode 是巨大利好</td></tr>
-      <tr><td>fp16 TC 算力</td><td>989 TF</td><td>2250 TF</td><td>2.3×</td></tr>
-      <tr><td>fp8 TC 算力</td><td>1979 TF</td><td>4500 TF</td><td>2.3×</td></tr>
-      <tr><td>fp4 TC 算力</td><td>无</td><td>9000 TF (=10 PF)</td><td>新增</td></tr>
+      <tr><td>SM 数</td><td>按 H100 SKU</td><td>按 B200 SKU</td><td>运行时用 device attributes 核验</td></tr>
+      <tr><td>HBM</td><td>80 GB HBM3</td><td>180 GB HBM3e</td><td>不要与 GB200 每 GPU 186 GB 或 B300 288 GB 混写</td></tr>
+      <tr><td>HBM 带宽</td><td>3.35 TB/s</td><td>以 B200/HGX 官方规格页为准</td><td>对 decode 做 roofline 后再判断</td></tr>
+      <tr><td>Tensor Core 峰值</td><td>FP16/BF16/FP8</td><td>FP16/BF16/FP8/NVFP4</td><td>引用时必须同时标 dtype 与 sparse/dense</td></tr>
       <tr><td>Tensor Memory (TMEM)</td><td>无</td><td>每 SM 256 KB</td><td>新增（关键创新）</td></tr>
       <tr><td>2nd-gen Transformer Engine</td><td>—</td><td>有</td><td>FP6 / FP4 / 动态精度</td></tr>
       <tr><td>NVLink</td><td>NVLink 4, 900 GB/s</td><td>NVLink 5, 1800 GB/s</td><td>2× 跨卡带宽</td></tr>
@@ -287,12 +294,12 @@ nvidia-smi --query-compute-apps=pid,used_memory --format=csv</code></pre>
 
     <h3>用 TMEM 的新指令: TCGEN05</h3>
 
-<pre><code class="language-cpp">// PTX-level (CUTLASS 3.5+ 自动用)
+<pre><code class="language-cpp">// PTX-level (CUTLASS 4.6.1 / CuTe DSL（2026-07 快照） 自动用)
 tcgen05.mma.async        // 异步 MMA, accumulator 写 TMEM
 tcgen05.ld               // 从 TMEM 读出 accumulator
 tcgen05.cp               // shared memory ↔ TMEM</code></pre>
 
-    <p>典型代码量： CUTLASS 已经全部封装，普通 kernel 开发者不用碰 PTX。但<strong>FlashAttention v4 / DeepSeek FlashMLA</strong> 等都直接用 TCGEN05 拿到 95%+ peak。</p>
+    <p>CUTLASS/CuTe 封装了许多 TCGEN05 与 TMEM 细节；研究 kernel 也可能直接使用更底层原语。是否接近峰值必须按 dtype、dense/sparse、shape 与完整 benchmark 记录判断。</p>
 
     <h3>4.7.3 2nd-gen Transformer Engine：动态精度</h3>
 
@@ -307,10 +314,14 @@ tcgen05.cp               // shared memory ↔ TMEM</code></pre>
 
     <p>单 B200 已经很强，但 NVIDIA 的真正杀手锏是 <strong>NVL72</strong>：</p>
 
-<pre><code>1 个 GB200 = 1 Grace CPU + 2 Blackwell die (= 1 B200)
-1 NVL72 rack = 36 GB200 = 72 Blackwell die (称为"72 GPU"，但实际 36 物理 GPU 包)
-NVL72 内部: NVSwitch 5 全互联，每 GPU 1800 GB/s
-对外: 1.4 EF fp4 算力, 13.8 TB HBM, 30 TB CPU LPDDR5X</code></pre>
+<div data-evidence="official">
+<p>来源：<a href="https://www.nvidia.com/en-us/data-center/gb200-nvl72/" target="_blank">NVIDIA GB200 NVL72</a></p>
+<pre><code>
+1 个 GB200 Grace Blackwell Superchip = 1 Grace CPU + 2 Blackwell GPU
+每 GPU 186 GB HBM3e；Superchip 共 372 GB、16 TB/s
+1 个 GB200 NVL72 = 36 个 Superchip = 72 GPU
+整柜 13.4 TB HBM3e、576 TB/s；峰值按 NVIDIA 表中的 sparse | dense 口径阅读</code></pre>
+</div>
 
     <p>能干什么：</p>
     <ul>
@@ -343,24 +354,412 @@ NVL72 内部: NVSwitch 5 全互联，每 GPU 1800 GB/s
       <tr><td>SambaNova SN40L</td><td>专攻 MoE 推理</td><td>—</td><td>大 SRAM, 适合 1T+ MoE</td></tr>
     </table>
 
-    <p><strong>2026 工业现实</strong>：训练市场 NVIDIA 仍 90%+ 占有，推理市场被 Groq / Cerebras / TPU / AMD 切走 20-30%。但 CUDA 仍是<strong>研发 + 算法创新的起点</strong>——任何新算法都先在 NVIDIA 上验证。</p>
+    <p><strong>2026 工业现实</strong>：推理硬件与软件栈已有多种选择；本教程不保留无一手来源的市场份额或竞品等价数字。CUDA 仍是本课程的研发起点，但选型应以可移植性、容量、SLO、成本和 workload benchmark 为依据。</p>
 
-    <h2>4.8 自检</h2>
+    <h2 id="checklist" data-section="checklist">自检清单</h2>
     <details><summary>Q1: 一个 SM 同时能跑多少 thread？多少 warp？</summary><p>A100 上 2048 thread = 64 warp（同时驻留）；同时<strong>执行</strong>的只有 4 个 warp（因为有 4 个 processing block，每周期挑 4 个 warp 发射）。</p></details>
     <details><summary>Q2: 我的 block 用了 32 thread，能跑满 GPU 吗？</summary><p>不能。32 thread = 1 warp，但 SM 想要 8-16 个 warp 才能隐藏延迟。block 太小 → 单 SM 上 warp 太少 → occupancy 上不去。</p></details>
     <details><summary>Q3: FP32 算力高还是 FP16 算力高？差多少？</summary><p>A100：FP32 19.5 TFLOPS（用 CUDA core），FP16+TC 312 TFLOPS（用 Tensor Core）。差 16 倍。所以 LLM 推理用 fp16/bf16/fp8。</p></details>
     <details><summary>Q4: cooperative_groups 是什么？</summary><p>CUDA 9+ 引入的"任意粒度同步"API。可以细到 warp 内 8 thread 同步、粗到 grid 内所有 block 同步（grid sync 需要 sm_60+ 且专用 launch API）。第 7 章会用到 warp-level reduce。</p></details>
     <details><summary>Q5: 寄存器溢出 (register spill) 是什么？</summary><p>当编译器发现一个 thread 用的寄存器超过硬件上限（A100 上 thread 最多 255 寄存器），多出的 "本地变量" 会被放到 <strong>local memory</strong>——其实是 global memory 的私有分区，奇慢。Nsight 报告里看 "Stack Spills" 行。</p></details>
 
-    <h2>4.9 练习</h2>
+    <h2 id="exercises" data-section="exercises">练习题</h2>
     <ol>
       <li>跑 <code>warp_divergence.cu</code>，改 <code>iters</code> 看耗时如何线性变化。</li>
       <li>给 <code>occupancy_probe.cu</code> 加一个 <code>shared_kernel</code>，用 <code>__shared__ float buf[16384]</code>（= 64 KB），看 SM 上能驻留几个 block。</li>
-      <li>查阅你 GPU 的 <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#compute-capabilities">Compute Capability 表</a>，记下：每 SM 最大寄存器、shared mem、warp 数。</li>
+      <li>查阅你 GPU 的 <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/index.html#compute-capabilities">Compute Capability 表</a>，记下：每 SM 最大寄存器、shared mem、warp 数。</li>
     </ol>
 
-    <h2>下一步</h2>
-    <p>第 5 章是性能优化的真正起点：<strong>内存层级与合并访问</strong>。理解了内存才能理解为什么写 kernel 95% 的力气花在"减少访存"上。</p>
+    <h2 id="pitfalls" data-section="pitfalls">常见坑</h2>
+    <ul>
+      <li>把 occupancy 当成唯一目标，而忽略寄存器复用、ILP 和内存流量。</li>
+      <li>只按产品名推断 compute capability；部署前应查询实际设备属性和目标 fatbin。</li>
+      <li>用跨 GPU、跨精度的峰值数字直接预测真实 kernel 延迟。</li>
+    </ul>
+
+    <h2 id="official-guide">4.10 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
+        <p class="chapter-meta-sub">SIMT 深读、Warp Scheduler、Thread Scope、寄存器堆</p>
+        <div class="callout research">
+          <strong>本节定位</strong>：把 NVIDIA 官方
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
+        </div>
+
+    <h3 id="simt-deep">深入 SIMT — Independent Thread Scheduling</h3>
+
+    <p>4.2 节给出的"32 lane 同步执行同一条指令"是 <strong>Pascal (sm_60) 及之前</strong>的描述。
+       Volta (sm_70) 起 NVIDIA 给每个 thread 都加了独立的 program counter 和 call stack，称为
+       <strong>Independent Thread Scheduling (ITS)</strong>。</p>
+
+    <table>
+      <tr><th>架构</th><th>Warp 调度模型</th><th>同步要求</th></tr>
+      <tr><td>≤ sm_60 (Pascal)</td><td>单 PC + active mask，warp 内永远 lock-step</td><td>warp 内可省略显式同步</td></tr>
+      <tr><td>≥ sm_70 (Volta+)</td><td>每 thread 独立 PC + call stack，子-warp 粒度可分歧</td><td>必须 <code>__syncwarp()</code> 才能依赖 warp 内一致性</td></tr>
+    </table>
+
+    <p>ITS 带来的能力：</p>
+    <ul>
+      <li>warp 内一个 thread 在等锁，另一个 thread 可以继续干活，不再 100% lock-step</li>
+      <li>过去会死锁的"warp 内细粒度 mutex"现在合法</li>
+      <li>编译器/驱动里有一个 <strong>schedule optimizer</strong>，会动态把可一起执行的 active thread 重新打包成 SIMT 单元</li>
+    </ul>
+
+    <div class="callout warn">
+      <strong>⚠️ 旧代码兼容性陷阱</strong>：在 sm_60 上正确的 warp-synchronous reduce（不写 <code>__syncwarp</code>），到 sm_70+ 上行为<strong>未定义</strong>。
+      CUDA 9 起所有 <code>__shfl_*</code> 都被废弃，必须改用 <code>__shfl_sync</code> / <code>__ballot_sync</code> / <code>__any_sync</code>，并显式传 32-bit 的 lane mask。
+    </div>
+
+    <pre><code class="language-cpp">// ✅ 正确（sm_70+ 必须）
+    unsigned mask = __activemask();         // 当前 warp 内活跃的 lane bitmask
+    int v = __shfl_sync(mask, val, 0);       // 显式同步 + broadcast lane 0 的值
+    __syncwarp(mask);                        // 任何依赖 warp-内一致性的点都补一次
+
+    // ❌ 旧写法 (deprecated, 在 sm_70+ 上行为未定义)
+    int v = __shfl(val, 0);
+    </code></pre>
+
+    <p>所以本教程后续章节里你会看到大量 <code>__shfl_xor_sync(0xffffffff, ...)</code>——0xffffffff 表示"全 warp 参与"，这是约定俗成的安全 mask。</p>
+
+
+    <h3 id="warp-sched">warp scheduler 与零开销切换</h3>
+
+    <p>"GPU 用并行隐藏延迟"是口号。具体怎么做？关键在两点：</p>
+    <ol>
+      <li><strong>每个 warp 的 context（PC + 寄存器 + call stack）<u>常驻片上</u></strong>。SM 上有最多 64 个 warp 的 context 同时存在，切换不需要 push/pop（不像 CPU 上下文切换）。</li>
+      <li>每个 SM 配备<strong>多个 warp scheduler</strong>。A100 上每 SM 有 <strong>4 个 scheduler</strong>，每周期每个 scheduler 各挑一个 ready warp 发射 1 条指令——所以 A100 SM 每周期最多<strong>同时执行 4 个 warp</strong>。</li>
+    </ol>
+
+    <table>
+      <tr><th>架构</th><th>warp scheduler 数 / SM</th><th>每周期可发射指令数</th><th>最大驻留 warp / SM</th></tr>
+      <tr><td>Volta (sm_70)</td><td>4</td><td>4</td><td>64</td></tr>
+      <tr><td>Ampere (sm_80)</td><td>4</td><td>4</td><td>64</td></tr>
+      <tr><td>Hopper (sm_90)</td><td>4</td><td>4</td><td>64</td></tr>
+      <tr><td>Blackwell (sm_100)</td><td>4</td><td>4</td><td>64</td></tr>
+    </table>
+
+    <p>所以"驻留 64 warp / 实际同时执行 4 warp"的真正含义是：<strong>scheduler 在 64 个候选里挑 4 个最 ready 的</strong>。这就是延迟隐藏：</p>
+
+    <pre class="mermaid">
+    sequenceDiagram
+        participant W0 as Warp 0
+        participant W1 as Warp 1
+        participant Wn as ...Warp 63
+        participant SM as Scheduler
+        SM->>W0: 发射 LDG (~500 cyc)
+        Note over W0: 等 HBM
+        SM->>W1: 发射 FMA
+        SM->>Wn: 发射 FMA
+        Note over W0: HBM 数据到达
+        SM->>W0: 发射 FMA (用 LDG 结果)
+    </pre>
+
+    <p>结论：</p>
+    <ul>
+      <li>kernel 想跑满 SM 吞吐，需要 <strong>scheduler 永远有 ready warp 可挑</strong>。warp 太少（occupancy 低）→ 全部在等 HBM → ALU 空闲</li>
+      <li>但 warp 不是越多越好。每 thread 寄存器太挤会被迫 spill；FlashAttention v2 故意保持 25-50% occupancy 换取每 thread 大寄存器，让 ILP 主导</li>
+    </ul>
+
+    <p>用 <code>cuOccupancyMaxActiveBlocksPerMultiprocessor</code>（runtime API：<code>cudaOccupancyMaxActiveBlocksPerMultiprocessor</code>）在<strong>编译期之外、launch 之前</strong>就能让 driver 替你算出当前 kernel 在当前 GPU 上能跑几个 active block：</p>
+
+    <pre><code class="language-cpp">int max_blocks_per_sm;
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+        &amp;max_blocks_per_sm,
+        my_kernel,        // __global__ 函数指针
+        /*blockSize=*/256,
+        /*dynamicSMemSize=*/0);
+    printf("active blocks / SM = %d\n", max_blocks_per_sm);
+
+    // 进阶: 让 CUDA 帮你挑最优 block size
+    int min_grid, best_block;
+    cudaOccupancyMaxPotentialBlockSize(
+        &amp;min_grid, &amp;best_block, my_kernel, 0, 0);
+    </code></pre>
+
+
+    <h3 id="branch-ilp">分歧、谓词执行与 ILP（指令级并行）</h3>
+
+    <h4>4.5.1 编译器何时把分支编成谓词（predication）</h4>
+
+    <p>不是所有 if/else 都会变成"两支都跑"的串行。如果两支都<strong>很短</strong>（典型阈值：每支 &lt;= 7 条指令），nvcc 会用 PTX 的 <strong>predicate 寄存器</strong>把两支都编译成无跳转的指令流：</p>
+
+    <pre><code class="language-cpp">// 源码
+    if (cond) x = a * b;
+    else      x = a + b;
+
+    // nvcc 编译后 (伪 PTX, 一条 setp + 两条带谓词的指令)
+    setp.ne.f32   %p1, %cond, 0f00000000;       // p1 = (cond != 0)
+    @%p1   fma.f32     %x, %a, %b, 0f00000000;   // p1=true 时执行
+    @!%p1  add.f32     %x, %a, %b;               // p1=false 时执行
+    </code></pre>
+
+    <p>谓词执行的代价：<strong>两支的指令<u>都流过</u>流水线，但只有匹配 lane 写回</strong>。所以哪怕没分歧，"两支都跑"的代价也存在。Nsight Compute 的 <code>smsp__sass_branch_targets_threads_uniform.pct</code> 接近 100% 说明几乎全部走了谓词路径。</p>
+
+    <h4>4.5.2 当两支不等长，divergence 代价不是 2×</h4>
+
+    <p>4.3 节实验比较等长 if/else 分支；一般情况下：</p>
+
+    <pre><code>实际耗时 ≈ max(T_if, T_else) × 1   if 全 warp 走同一支
+             ≈ T_if + T_else           if warp 内分歧
+    </code></pre>
+
+    <p>所以最坏情况：<strong>if 路径 95%、else 路径 5%，但只要 warp 内有一个 lane 走了 else，<u>整 warp 等到两支都跑完</u></strong>。这就是为什么大语言模型 attention mask 实现里"用 -∞ 填充"比"用 if 跳过"快——<code>x + (-inf)</code> 永远是无分歧的算术。</p>
+
+    <h4>4.5.3 ILP — 单 thread 内的并行</h4>
+
+    <p>SIMT 之外还有 <strong>thread 内的指令级并行</strong>。同一 thread 内独立指令可以并行流水：</p>
+
+    <pre><code class="language-cpp">// ILP 友好: 4 个独立 FMA, 编译器可重排
+    float a0 = x[0]*y[0] + b[0];
+    float a1 = x[1]*y[1] + b[1];
+    float a2 = x[2]*y[2] + b[2];
+    float a3 = x[3]*y[3] + b[3];
+
+    // ILP 不友好: 串行依赖
+    float a = 0;
+    a = a + x[0]*y[0];
+    a = a + x[1]*y[1];
+    a = a + x[2]*y[2];
+    a = a + x[3]*y[3];
+    </code></pre>
+
+    <p>NVIDIA SM 是 in-order 发射，<strong>不做 branch prediction 也不做 speculative execution</strong>（不像 CPU）。靠的就是 ILP + warp 切换两条路一起隐藏延迟。这也是为什么 FlashAttention 故意展开内层循环——让编译器排出更宽的 ILP 窗口，每 thread 持有更多寄存器中的 accumulator。</p>
+
+    <div class="callout">
+      <strong>💡 Nsight 指标速查</strong>：
+      <code>smsp__inst_executed_pipe_*</code> 显示哪条流水线（fp32/fp64/ld/st/tensor）打满；<code>smsp__warps_active.avg.pct_of_peak_sustained_active</code> 是真正的"warp 占用率"（不是 occupancy；occupancy 是上限）。
+    </div>
+
+
+    <h3 id="thread-scopes">Thread Scope 与 scoped atomic</h3>
+
+    <p>"原子操作"四个字隐藏着一个问题：<strong>对谁原子？</strong> 同一个 block 内的 lane？整个 GPU？跨 GPU？scope 越大、硬件需要走的 cache coherence path 越长、代价越高。</p>
+
+    <p>CUDA 12+ 的 libcu++ 提供四种 scope，对应内存层级中的不同 "coherency point"：</p>
+
+    <table>
+      <tr><th>C++ Scope</th><th>PTX Scope</th><th>可见性</th><th>一致性边界</th></tr>
+      <tr><td><code>cuda::thread_scope_thread</code></td><td>—</td><td>仅本 thread</td><td>—</td></tr>
+      <tr><td><code>cuda::thread_scope_block</code></td><td><code>.cta</code></td><td>同 block 内 thread</td><td>L1 / shared</td></tr>
+      <tr><td><code>cuda::thread_scope_cluster</code> (sm_90+)</td><td><code>.cluster</code></td><td>同 cluster 的 block</td><td>L2 (DSMEM)</td></tr>
+      <tr><td><code>cuda::thread_scope_device</code></td><td><code>.gpu</code></td><td>整个 GPU 上的 thread</td><td>L2</td></tr>
+      <tr><td><code>cuda::thread_scope_system</code></td><td><code>.sys</code></td><td>跨 GPU + CPU</td><td>L2 + 互联 cache</td></tr>
+    </table>
+
+    <h4>4.6.1 block-scope 计数器示例</h4>
+
+    <pre><code class="language-cpp">#include &lt;cuda/atomic&gt;
+
+    __global__ void block_scoped_counter() {
+        // Block-scoped atomic avoids unnecessary wider-scope ordering.
+        __shared__ cuda::atomic&lt;int, cuda::thread_scope_block&gt; counter;
+
+        if (threadIdx.x == 0) {
+            counter.store(0, cuda::memory_order_relaxed);
+        }
+        __syncthreads();
+
+        // 每 thread 加 1, 取旧值
+        int old = counter.fetch_add(1, cuda::memory_order_relaxed);
+        // ... 用 old ...
+    }
+    </code></pre>
+
+    <h4>4.6.2 producer-consumer：acquire/release 排序</h4>
+
+    <p>当一个 thread 要把"数据准备好了"通知给另一个 thread，<code>relaxed</code> 不够，要用 <code>release</code>（写端）+ <code>acquire</code>（读端）保证<strong>数据写在 ready 信号之前对消费者可见</strong>：</p>
+
+    <pre><code class="language-cpp">__global__ void producer_consumer() {
+        __shared__ int data;
+        __shared__ cuda::atomic&lt;bool, cuda::thread_scope_block&gt; ready;
+
+        if (threadIdx.x == 0) {
+            data = 42;
+            ready.store(true, cuda::memory_order_release);   // 写端
+        } else {
+            while (!ready.load(cuda::memory_order_acquire)) { // 读端
+                // spin
+            }
+            int v = data;   // 保证看见 42 (acquire 同步了 release 之前的写)
+        }
+    }
+    </code></pre>
+
+    <div class="callout">
+      <strong>实战经验</strong>（PDF 3.2.4.1.2）：
+      <ol>
+        <li><strong>能用 block 就别用 device</strong>。block-scoped atomic 走 shared/L1，~30 cycle；device-scoped 走 L2，~200 cycle</li>
+        <li><strong>能用 relaxed 就别用 acq_rel</strong>。计数、纯 reduce 用 relaxed</li>
+        <li><strong>shared memory atomic &gt; global atomic</strong>。先在 block 内 reduce，再用一个 device-scope atomic 累加到 global</li>
+      </ol>
+    </div>
+
+    <p>这套 API 在 LLM 实现里到处出现：FlashAttention 的 row-max 协调（block scope）、PagedAttention 的 ref count（device scope）、跨 GPU NCCL all-reduce 的 barrier（system scope）。</p>
+
+
+    <h3 id="regfile">寄存器堆：占用率与 spill 的真正瓶颈</h3>
+
+    <h4>4.7.1 每代 GPU 寄存器堆容量</h4>
+
+    <table>
+      <tr><th>架构</th><th>SM</th><th>寄存器堆容量</th><th>32-bit reg 数</th><th>每 thread 上限</th></tr>
+      <tr><td>Pascal sm_60</td><td>P100</td><td>256 KB</td><td>65 536</td><td>255</td></tr>
+      <tr><td>Volta sm_70</td><td>V100</td><td>256 KB</td><td>65 536</td><td>255</td></tr>
+      <tr><td>Turing sm_75</td><td>T4 / RTX 20</td><td>256 KB</td><td>65 536</td><td>255</td></tr>
+      <tr><td>Ampere sm_80</td><td>A100</td><td>256 KB</td><td>65 536</td><td>255</td></tr>
+      <tr><td>Ampere sm_86</td><td>A10 / RTX 30</td><td>256 KB</td><td>65 536</td><td>255</td></tr>
+      <tr><td>Ada sm_89</td><td>L40 / RTX 40</td><td>256 KB</td><td>65 536</td><td>255</td></tr>
+      <tr><td>Hopper sm_90</td><td>H100</td><td>256 KB</td><td>65 536</td><td>255</td></tr>
+      <tr><td>Blackwell sm_100</td><td>B200 / GB200</td><td>256 KB</td><td>65 536</td><td>255</td></tr>
+    </table>
+
+    <p>关键点：<strong>每 SM 一共 64K 个 32-bit 寄存器，所有驻留 thread 共享</strong>。所以如果你每 thread 用 64 个寄存器，SM 上最多驻留 1024 thread = 32 warp（不到上限 64）。寄存器用得越多，occupancy 越低，但 ILP 越强。</p>
+
+    <h4>4.7.2 spill 到底贵多少？</h4>
+
+    <p>当编译器发现一个 thread 用的寄存器超过 <code>-maxrregcount</code> 或 hard limit (255)，多出的局部变量会被放到 <strong>local memory</strong>——名字叫"local"，其实是<strong>每 thread 独占的一段 global memory 分区</strong>。被 L1 cache 兜底，但延迟从 1 cycle 暴增到 30+ (L1 命中) 或 500+ (L1 miss)。</p>
+
+    <pre><code class="language-bash"># 编译时显示每 kernel 的寄存器/local memory/shared mem 用量
+    nvcc -Xptxas -v -arch=sm_80 my_kernel.cu
+
+    # 输出节选:
+    # ptxas info    : Used 96 registers, 0 stack, 16 bytes smem, 332 bytes cmem[0]
+    #                                    ^^^^^^^^^ stack &gt; 0 = spill 到 local !
+    </code></pre>
+
+    <h4>4.7.3 三种控制寄存器用量的方式</h4>
+
+    <pre><code class="language-cpp">// 1) 编译期硬限制 (整个编译单元)
+    //    nvcc -maxrregcount=64 -arch=sm_80 my.cu
+
+    // 2) per-kernel 软提示: __launch_bounds__(maxThreadsPerBlock, minBlocksPerSM)
+    //    告诉编译器"我准备每 SM 跑 minBlocksPerSM 个 block"
+    //    编译器据此反推每 thread 寄存器预算 = 64K / (maxThreadsPerBlock * minBlocksPerSM)
+    __global__ __launch_bounds__(256, 4)
+    void my_kernel(/*...*/) {
+        // 256 thread * 4 block/SM = 1024 thread → 每 thread 最多 64 reg
+    }
+
+    // 3) 用 const + 编译期 unroll 让编译器复用寄存器
+    #pragma unroll
+    for (int i = 0; i &lt; 8; ++i) acc[i] += x * y[i];
+    </code></pre>
+
+    <div class="callout warn">
+      <strong>⚠️ FlashAttention 的反直觉做法</strong>：实现可能用 <code>__launch_bounds__</code> 和较大的寄存器预算保存 accumulator，以较低 occupancy 换数据复用。应同时检查 registers/thread、spill、active warps、HBM traffic 与时间，不能单看 occupancy 下结论。
+    </div>
+
+    <p>记住这条经验法则：<strong>看 Nsight Compute 的 Stack Frame 字段，&gt; 0 就该 debug。</strong></p>
+
+
+    <h3 id="async-exec">异步执行：硬件 barrier 与 async proxy</h3>
+
+    <p>Ampere 起 NVIDIA 在 SM 内增加了三种<strong>真正并行的硬件单元</strong>，把"等数据"和"算"在物理上拆开：</p>
+
+    <table>
+      <tr><th>硬件单元</th><th>引入版本</th><th>用途</th></tr>
+      <tr><td>LDGSTS (global→shared 异步 load)</td><td>sm_80 (Ampere)</td><td>小数据 element-wise 异步搬运</td></tr>
+      <tr><td>TMA (Tensor Memory Accelerator)</td><td>sm_90 (Hopper)</td><td>批量多维 tile 搬运（带边界处理 + swizzle）</td></tr>
+      <tr><td>STAS (register→DSMEM 异步)</td><td>sm_90 (Hopper)</td><td>cluster 内 block 间共享</td></tr>
+    </table>
+
+    <h4>4.8.1 Async Thread / Async Proxy 概念</h4>
+
+    <p>这是 PDF §3.2.2.3.1 的核心定义，看 CUTLASS 源码必备：</p>
+
+    <ul>
+      <li><strong>Async thread</strong>：CUDA thread 发起一个异步操作（如 cp.async），硬件想象成"由另一个虚拟 thread 执行"，原 CUDA thread 不阻塞</li>
+      <li><strong>Generic proxy</strong>：普通 load/store 走的通道。<code>LDGSTS</code> 模型上仍属于这个 proxy</li>
+      <li><strong>Async proxy</strong>：TMA、<code>wgmma.mma_async</code>、<code>tcgen05.*</code> 走的独立通道。<strong>同一地址</strong>的 generic 写和 async 读之间<strong>必须显式 <code>fence_proxy_async</code></strong>，否则顺序未定义</li>
+    </ul>
+
+    <pre class="mermaid">
+    graph LR
+        T["CUDA thread"]
+        T --"普通 LDG/STS"--> GP[Generic Proxy]
+        T --"cp.async (LDGSTS)"--> AT1["Async thread\n@ generic proxy"]
+        T --"cp.async.bulk (TMA)"--> AT2["Async thread\n@ async proxy"]
+        GP --> L1[L1/Shared]
+        AT1 --> L1
+        AT2 --> L1
+        style AT2 fill:#f3f1e8,stroke:#8b1538
+    </pre>
+
+    <h4>4.8.2 Asynchronous barrier（split-arrive-wait）</h4>
+
+    <p>普通 <code>__syncthreads()</code> 把"到达"和"等待"合二为一。Ampere 起硬件支持 <strong>split barrier</strong>——arrive 不阻塞，可以先做别的事，最后再 wait：</p>
+
+    <pre><code class="language-cpp">#include &lt;cuda/barrier&gt;
+    #include &lt;cooperative_groups.h&gt;
+
+    __global__ void split_arrive_wait(int n_iter, float* data) {
+        using barrier_t = cuda::barrier&lt;cuda::thread_scope_block&gt;;
+        __shared__ barrier_t bar;
+        auto block = cooperative_groups::this_thread_block();
+
+        if (block.thread_rank() == 0)
+            init(&amp;bar, block.size());
+        block.sync();
+
+        for (int i = 0; i &lt; n_iter; ++i) {
+            // 1) arrive — 不阻塞, 返回 token
+            auto token = bar.arrive();
+
+            // 2) 此时可以做与 barrier 无关的工作 (隐藏 barrier 等待开销!)
+            compute_unrelated(data, i);
+
+            // 3) wait — 真正阻塞直到全 block 都 arrive
+            bar.wait(std::move(token));
+        }
+    }
+    </code></pre>
+
+    <p>用途：在 producer-consumer 流水线里，producer 提交完异步 copy 立刻 <code>arrive</code>，然后干别的；consumer 真正需要数据时才 <code>wait</code>。FlashAttention v3 整套 pipeline 就建立在这个机制上。</p>
+
+    <h4>4.8.3 Pipeline — 多 stage producer-consumer 抽象</h4>
+
+    <p>libcu++ 提供 <code>cuda::pipeline</code> 把 split barrier + async copy 封装成 producer/consumer FIFO：</p>
+
+    <pre><code class="language-cpp">#include &lt;cuda/pipeline&gt;
+    #include &lt;cooperative_groups/memcpy_async.h&gt;
+
+    template &lt;size_t STAGES = 2&gt;
+    __global__ void double_buffer_kernel(int* g_out, const int* g_in, int n) {
+        extern __shared__ int smem[];     // STAGES * block.size() * sizeof(int)
+        auto block = cooperative_groups::this_thread_block();
+        auto pipe  = cuda::make_pipeline();
+
+        // 预先填满 STAGES-1 个 stage
+        for (size_t s = 0; s &lt; STAGES - 1; ++s) {
+            pipe.producer_acquire();
+            cuda::memcpy_async(block, smem + s * blockDim.x,
+                               g_in + s * blockDim.x,
+                               sizeof(int) * blockDim.x, pipe);
+            pipe.producer_commit();
+        }
+
+        // 主循环: 一边 consume, 一边异步拉下一批
+        for (int i = 0; i &lt; n; ++i) {
+            pipe.consumer_wait();
+            compute(smem + (i % STAGES) * blockDim.x);
+            pipe.consumer_release();
+
+            // 立刻发起下一次 copy
+            pipe.producer_acquire();
+            cuda::memcpy_async(/*...*/);
+            pipe.producer_commit();
+        }
+    }
+    </code></pre>
+
+    <div class="callout">
+      <strong>实战验证</strong>：GEMM 主循环可用多阶段流水把数据搬运与 compute 重叠；Hopper TMA +
+      warp specialization 还能把 producer / consumer 分工。用 timeline、long-scoreboard stall、tensor-pipe
+      utilization 和 kernel 时间验证 overlap，不预设固定收益。
+    </div>
+
+    <h2 id="next" data-section="next">下一章导览</h2>
+    <p>第 5 章进入性能优化的核心：<strong>内存层级与合并访问</strong>。高性能 kernel 往往需要大量精力减少和重排访存。</p>
 
     <nav class="chapter-nav">
       <a class="prev" href="../ch03-threads/index.html"><span class="label">上一章</span>← 03 · 线程模型</a>

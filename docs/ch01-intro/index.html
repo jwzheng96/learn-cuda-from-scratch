@@ -36,7 +36,10 @@
         <li><a href="../ch13-llm-parts/index.html">LLM 必备零件</a></li>
         <li><a href="../ch14-mini-llm/index.html">Capstone Mini-LLM</a></li>
       </ol>
-      <div class="stage">附录</div>
+      <div class="stage">D · 推理引擎基础</div>
+      <ol start="15">
+        <li><a href="../ch15-profiling/index.html">GPU Profiling 实战</a></li>
+      </ol>
       <ol style="counter-reset: ch -1">
         <li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li>
       </ol>
@@ -51,7 +54,7 @@
       <span>📂 code/ch01_intro/</span>
     </div>
 
-    <h2>学习目标</h2>
+    <h2 id="goals" data-section="goals">学习目标</h2>
     <ul>
       <li>明白 GPU 与 CPU 的根本差异（"很多笨工人" vs "几个聪明工人"）</li>
       <li>装好 CUDA Toolkit / 或者会用 Google Colab 替代</li>
@@ -59,10 +62,11 @@
       <li>测出本机的内存拷贝带宽（H2D / D2H / D2D），知道为什么以后要用 pinned memory</li>
     </ul>
 
-    <h2>前置知识</h2>
+    <h2 id="prerequisites" data-section="prerequisites">前置知识</h2>
     <p>会用 gcc/clang 编译 C++17 程序；能在终端里运行 <code>make</code>；理解什么是<span class="term" data-en="heap / stack">堆栈</span>和指针。<strong>不需要</strong>任何 GPU / 并行编程经验。</p>
 
-    <h2>1.1 为什么是 CUDA？</h2>
+    <h2 id="concepts" data-section="concepts">核心概念</h2>
+    <h3>1.1 为什么是 CUDA？</h3>
     <p>
       大模型推理本质上是一连串<strong>巨大的矩阵乘 + 元素级运算</strong>。
       CPU 一次处理几路（4~64 线程），GPU 一次能并行处理几万路。
@@ -124,7 +128,8 @@ nvidia-smi</code></pre>
       不过本仓库的 HTML 教程在任何系统上都能读，<code>code/common/cpu_ref.h</code> 里的 CPU 实现也能本机运行验证算子正确性。
     </div>
 
-    <h2 id="device-query">1.3 第一个程序：deviceQuery</h2>
+    <h2 id="code" data-section="code">关键代码</h2>
+    <h3 id="device-query">1.3 第一个程序：deviceQuery</h3>
     <p>每个学 CUDA 的人写的第一个程序，是<strong>问 GPU 自我介绍</strong>。源码：
        <a href="../../code/ch01_intro/device_query.cu">code/ch01_intro/device_query.cu</a>。
        关键 API 是 <code>cudaGetDeviceProperties()</code>，它把 GPU 的 100+ 项硬件参数填到一个 <code>cudaDeviceProp</code> 结构体里。</p>
@@ -150,7 +155,8 @@ make ARCH=sm_75    # T4
 ./device_query</code></pre>
 
     <h3>典型输出（T4）</h3>
-<pre><code>CUDA driver:  12.2
+<pre data-evidence="exercise"><code># 请实测并记录本机结果
+CUDA driver:  12.2
 CUDA runtime: 12.4
 Devices:      1
 
@@ -173,11 +179,12 @@ GPU 0: Tesla T4
     <ul>
       <li><strong>SM count = 40</strong>：T4 上有 40 个独立的"小处理器"。你写的 kernel 会被切成块，分发到这 40 个 SM 上并行执行。</li>
       <li><strong>Max threads / SM = 1024 = 32 warps</strong>：每个 SM 同时驻留最多 32 个 warp（每 warp 32 thread）。GPU 通过快速切换 warp 来"隐藏内存延迟"——这是性能的关键。</li>
-      <li><strong>Shared mem / block = 48 KB</strong>：每个 block 可用 48 KB 的片上 SRAM，速度比 global memory 快 ~100×。第 5-6 章会专门讲怎么用好它。</li>
-      <li><strong>Peak bandwidth = 320 GB/s</strong>：再快的 kernel 也跑不过这个带宽。后面用 Nsight 看 roofline 时这是横轴的"屋顶"。</li>
+      <li><strong>Shared mem / block</strong>：以程序查询值为准；shared memory 位于片上，第 5-6 章会专门讲怎么用好它。</li>
+      <li><strong>Peak bandwidth</strong>：以设备属性与官方规格口径为准。后面用 Nsight 看 roofline 时这是横轴的“屋顶”。</li>
     </ul>
 
-    <h2 id="bandwidth">1.4 第二个程序：内存带宽实测</h2>
+    <h2 id="output" data-section="output">运行结果</h2>
+    <h3 id="bandwidth">1.4 第二个程序：内存带宽实测</h3>
     <p>源码：<a href="../../code/ch01_intro/bandwidth_estimate.cu">bandwidth_estimate.cu</a>。
        它做三组对照：
        <strong>pageable H2D</strong>（普通 malloc 出来的主机内存 → 显存）、
@@ -192,12 +199,12 @@ t.start();
 CUDA_CHECK(cudaMemcpy(d_buf, h_pinned, bytes, cudaMemcpyHostToDevice));
 t.stop();</code></pre>
 
-    <p>预期结果（T4，64MB payload）：</p>
+    <p>结果记录表（在目标 GPU 上运行后填写）：</p>
     <table>
       <tr><th>transfer</th><th>带宽</th><th>说明</th></tr>
-      <tr><td>H2D pageable</td><td>~6 GB/s</td><td>受 PCIe 3.0 + 内核中转拖累</td></tr>
-      <tr><td>H2D pinned</td><td>~12 GB/s</td><td>接近 PCIe 3.0 x16 物理上限 16 GB/s</td></tr>
-      <tr><td>D2D</td><td>~250 GB/s</td><td>走 HBM，比 H2D 快 20–40 倍</td></tr>
+      <tr><td>H2D pageable</td><td>TODO(on GPU)</td><td>记录 payload、PCIe 代际与计时方法</td></tr>
+      <tr><td>H2D pinned</td><td>TODO(on GPU)</td><td>与同 payload 的 pageable 路径比较</td></tr>
+      <tr><td>D2D</td><td>TODO(on GPU)</td><td>记录 GPU、时钟与 warmup/repeats</td></tr>
     </table>
 
     <div class="callout">
@@ -205,14 +212,16 @@ t.stop();</code></pre>
       LLM 推理时，权重一次性 H2D 之后常驻显存；只有 prompt token id 和 logits 走 H2D/D2H，因为它们小到可以忽略带宽。
     </div>
 
-    <h2>1.5 自检清单</h2>
+    <h2 id="checklist" data-section="checklist">自检清单</h2>
     <details>
       <summary>Q1: 为什么不能用 CPU 跑 GPT-2？</summary>
       <p>能跑，但慢得无法接受。GPT-2 small 一次前向需要 ~250M FLOPs × 模型层数，在 CPU 上单 token 生成需要几百毫秒；GPU 上 &lt; 10 毫秒。差距随模型规模扩大而加剧（GPT-4 在 CPU 上不可用）。</p>
     </details>
-    <details>
+    <details data-evidence="official">
       <summary>Q2: T4 有 2560 个 CUDA core，是不是同时跑 2560 个线程？</summary>
-      <p>更微妙。T4 有 40 SM × 64 CUDA core = 2560 个 ALU 单元。但<strong>同时驻留</strong>的线程可以达到 40 × 1024 = 40960 个；硬件用快速 warp 切换来填满 ALU。这就是 GPU 隐藏延迟的核心机制。</p>
+      <p>更微妙。T4 的 SM 数与每 SM 资源要按
+        <a href="https://www.nvidia.com/en-us/data-center/tesla-t4/" target="_blank">NVIDIA T4 规格</a>
+        和当前 CUDA Programming Guide 的 compute-capability 表核验；驻留 thread 数与同周期执行的 ALU 数不是同一概念，硬件通过 warp 调度隐藏延迟。</p>
     </details>
     <details>
       <summary>Q3: 为什么 pinned memory 比 pageable 快一倍？</summary>
@@ -227,7 +236,7 @@ t.stop();</code></pre>
       <p>SM 上的 SRAM 总量是 64 KB（甚至 100 KB+ 在 A100 上），默认每个 block 最多用 48 KB；如果你显式开 dynamic shared memory 并调用 <code>cudaFuncSetAttribute(..., cudaFuncAttributeMaxDynamicSharedMemorySize, N)</code>，可以用到更多——但会限制 SM 上同时驻留的 block 数。</p>
     </details>
 
-    <h2>1.6 练习</h2>
+    <h2 id="exercises" data-section="exercises">练习题</h2>
     <ol>
       <li><strong>cores per SM 表</strong>：参考 <code>code/ch01_intro/exercises/01_cores_per_sm_starter.cu</code>，补全函数 <code>cores_per_sm()</code>，让程序能打印 "总 CUDA core 数 = SM 数 × cores/SM"。<br>
           答案见 <code>_solution.cu</code>。</li>
@@ -239,28 +248,29 @@ t.stop();</code></pre>
 
     <p>学到这里你能用一张 GPU 跑 hello world。生产环境还要回答四个问题：<strong>选哪张卡、怎么上多卡、跑起来怎么监控、用云还是自建</strong>。</p>
 
-    <h3>1.7.1 GPU 选型矩阵（2025 行情）</h3>
+    <h3>1.7.1 GPU 选型矩阵（规格核验：2026-07-20）</h3>
 
-    <p>NVIDIA 把 GPU 分两条产品线：<strong>数据中心卡</strong>（Tesla 系，被动散热、ECC、NVLink）和<strong>消费卡</strong>（GeForce 系，主动散热、无 NVLink、不允许商用数据中心部署）。</p>
+    <p>NVIDIA 有数据中心、专业可视化与 GeForce 等产品线；ECC、NVLink、MIG、散热形态和部署许可应按具体 SKU 与官方条款核验，不能只从架构代号推断。</p>
 
-    <table>
-      <tr><th>卡</th><th>SM 架构</th><th>显存</th><th>HBM 带宽</th><th>fp16+TC 算力</th><th>定价（小时）</th><th>典型场景</th></tr>
-      <tr><td>T4</td><td>sm_75 Turing</td><td>16 GB</td><td>320 GB/s</td><td>65 TFLOPS</td><td>$0.35</td><td>Colab 免费 / 轻量推理</td></tr>
-      <tr><td>L4</td><td>sm_89 Ada</td><td>24 GB</td><td>300 GB/s</td><td>121 TFLOPS</td><td>$0.8</td><td>边缘推理 / 视频</td></tr>
-      <tr><td>L40S</td><td>sm_89 Ada</td><td>48 GB</td><td>864 GB/s</td><td>362 TFLOPS</td><td>$1.5</td><td>中等模型推理</td></tr>
-      <tr><td>A10</td><td>sm_86 Ampere</td><td>24 GB</td><td>600 GB/s</td><td>125 TFLOPS</td><td>$1.0</td><td>13B 推理</td></tr>
-      <tr><td>A100 40G / 80G</td><td>sm_80 Ampere</td><td>40/80 GB</td><td>1.5/2.0 TB/s</td><td>312 TFLOPS</td><td>$2-4</td><td>训练 / 70B 推理</td></tr>
-      <tr><td>H100 80G</td><td>sm_90 Hopper</td><td>80 GB</td><td>3.4 TB/s</td><td>989 TFLOPS (+ TMA)</td><td>$4-8</td><td>大模型训练 / 175B+ 推理</td></tr>
-      <tr><td>H200 141G</td><td>sm_90 Hopper</td><td>141 GB</td><td>4.8 TB/s</td><td>989 TFLOPS</td><td>$8-10</td><td>超大模型，显存敏感</td></tr>
-      <tr><td>B100 / B200</td><td>sm_100 Blackwell</td><td>192 GB</td><td>8 TB/s</td><td>~2200 TFLOPS</td><td>—</td><td>2025+ 最新</td></tr>
-      <tr><td>RTX 4090</td><td>sm_89 Ada</td><td>24 GB</td><td>1 TB/s</td><td>330 TFLOPS</td><td>$0.5（自建）</td><td>个人研究 / 不能商用 DC</td></tr>
+    <table data-evidence="official">
+      <caption>规格来源：<a href="https://www.nvidia.com/en-us/data-center/products/" target="_blank">NVIDIA Data Center 产品页</a>；精确口径按各 SKU datasheet 核验。</caption>
+      <tr><th>卡</th><th>SM 架构</th><th>显存</th><th>显存带宽</th><th>峰值口径</th><th>典型场景</th></tr>
+      <tr><td>T4</td><td>sm_75 Turing</td><td>16 GB</td><td>320 GB/s</td><td>FP16 Tensor Core</td><td>教学 / 轻量推理</td></tr>
+      <tr><td>L4</td><td>sm_89 Ada</td><td>24 GB</td><td>300 GB/s</td><td>FP16/FP8 Tensor Core</td><td>低功耗推理 / 视频</td></tr>
+      <tr><td>L40S</td><td>sm_89 Ada</td><td>48 GB</td><td>864 GB/s</td><td>FP16/FP8 Tensor Core</td><td>中等模型推理</td></tr>
+      <tr><td>A100 80G</td><td>sm_80 Ampere</td><td>80 GB</td><td>2.0 TB/s</td><td>FP16/BF16 Tensor Core</td><td>训练 / 推理基线</td></tr>
+      <tr><td>H100 80G</td><td>sm_90 Hopper</td><td>80 GB</td><td>3.35 TB/s</td><td>FP16/BF16/FP8；官方表需区分 sparse/dense</td><td>TMA/WGMMA/FP8</td></tr>
+      <tr><td>H200 141G</td><td>sm_90 Hopper</td><td>141 GB</td><td>4.8 TB/s</td><td>FP16/BF16/FP8；官方表需区分 sparse/dense</td><td>长上下文、显存敏感</td></tr>
+      <tr><td><a href="https://docs.nvidia.com/cuda/blackwell-tuning-guide/" target="_blank">B200</a></td><td>sm_100 Blackwell</td><td>180 GB HBM3e</td><td>以 HGX/B200 规格页为准</td><td>NVFP4/FP8；必须标 dense/sparse</td><td>Blackwell 训练与推理</td></tr>
+      <tr><td><a href="https://www.nvidia.com/en-us/data-center/gb200-nvl72/" target="_blank">GB200</a></td><td>sm_100 Blackwell</td><td>每 GPU 186 GB；Superchip 共 372 GB</td><td>每 Superchip 16 TB/s</td><td>NVFP4/FP8；官方表按 sparse | dense</td><td>Grace Blackwell 一致内存系统</td></tr>
+      <tr><td><a href="https://docs.nvidia.com/enterprise-reference-architectures/hgx-ai-factory/latest/components.html" target="_blank">B300</a></td><td>Blackwell Ultra</td><td>288 GB HBM3e</td><td>8 TB/s</td><td>NVFP4/FP8；必须标 dense/sparse</td><td>大显存 reasoning inference</td></tr>
     </table>
 
     <h3>决策口诀</h3>
     <ul>
       <li><strong>显存优先级 ≥ 算力</strong>：LLM 推理大多 memory-bound，显存装不下模型一切归零。70B fp16 ≈ 140 GB，最少 2×A100-80G 或 1×H200。</li>
-      <li><strong>带宽优先级 ≥ 算力</strong>：decode 阶段瓶颈是 HBM 带宽。H100 算力是 A100 的 3×，但 7B 模型 decode 也就快 2×（带宽差距 2.3×）。</li>
-      <li><strong>训练就上 H100/A100</strong>，消费卡禁不起多日满负载、NVLink 缺失导致多卡互联慢 5-10×。</li>
+      <li><strong>带宽优先级 ≥ 算力</strong>：batch 较小的 decode 常受权重与 KV 读取限制，不能只用峰值算力预测 tokens/s。</li>
+      <li><strong>多卡先核验互联</strong>：PCIe、NVLink/NVSwitch 拓扑会直接影响张量并行通信，应以目标机器的 P2P 与 collective 实测决定。</li>
       <li><strong>边缘推理用 L4/T4</strong>，功耗低、形态紧凑、TC 算力足够。</li>
     </ul>
 
@@ -273,7 +283,7 @@ t.stop();</code></pre>
       <tr><td>PCIe Gen4 x16</td><td>~64 GB/s</td><td>~1 μs</td><td>消费机、L4 服务器</td></tr>
       <tr><td>PCIe Gen5 x16</td><td>~128 GB/s</td><td>~1 μs</td><td>H100 PCIe 版</td></tr>
       <tr><td>NVLink 4 (H100 SXM)</td><td>900 GB/s</td><td>~200 ns</td><td>H100 8-GPU 服务器</td></tr>
-      <tr><td>NVLink 5 (B100/B200)</td><td>1.8 TB/s</td><td>~200 ns</td><td>2025+</td></tr>
+      <tr><td>NVLink 5 (B200/B300)</td><td>按 SKU/系统规格核验</td><td>TODO(on GPU)</td><td>Blackwell scale-up</td></tr>
       <tr><td>InfiniBand HDR/NDR</td><td>200/400 Gb/s</td><td>~2 μs</td><td>多节点训练</td></tr>
     </table>
 
@@ -305,22 +315,14 @@ curl localhost:9400/metrics  # OpenMetrics 格式</code></pre>
     <h3>看 nvidia-smi 时关注这 4 个指标</h3>
     <ul>
       <li><strong>GPU-Util</strong>：SM 在跑 kernel 的时间百分比。<strong>陷阱</strong>：100% 不代表算力跑满，它只表示"有 kernel 在跑"。一个 GEMV kernel 也能让 GPU-Util = 100% 但实际 5 TFLOPS。要看 Tensor Active% (Nsight)。</li>
-      <li><strong>Memory-Usage</strong>：显存占用。LLM 推理常见 90%+ 占用，正常；如果跟踪显示线性增长就是泄漏。</li>
+      <li><strong>Memory-Usage</strong>：显存占用。高占用可能来自权重、KV cache、workspace 或 allocator reserve；结合请求量与时间序列判断是否泄漏，不能用固定百分比判定。</li>
       <li><strong>Power</strong>：vs 卡上限 (TDP)。长期低于 60% TDP 说明在等数据（mem-bound）或在等 launch（小 kernel）。</li>
-      <li><strong>Temp</strong>：超过 85°C 会自动降频，性能掉 10-20%。机房空调或风扇问题。</li>
+      <li><strong>Temp</strong>：接近具体 SKU 的 thermal limit 时可能降频；同时记录温度、时钟、功耗限制与 kernel 时间，不能套用固定损失比例。</li>
     </ul>
 
-    <h3>1.7.4 云 vs 自建：成本现实</h3>
+    <h3>1.7.4 云 vs 自建：建立自己的成本模型</h3>
 
-    <table>
-      <tr><th>方案</th><th>$/H100-hour</th><th>启动时间</th><th>适合</th></tr>
-      <tr><td>AWS / GCP / Azure 大厂</td><td>$8-12</td><td>分钟</td><td>burst 训练、客户合规要求</td></tr>
-      <tr><td>Lambda / RunPod / CoreWeave</td><td>$2-5</td><td>分钟</td><td>个人研究、长跑训练</td></tr>
-      <tr><td>vast.ai / 二手算力市场</td><td>$1-3</td><td>分钟</td><td>实验、个人 LLM 调优</td></tr>
-      <tr><td>自建 (DIY 8×H100 服务器)</td><td>~$1（折旧 3 年）</td><td>无</td><td>持续 &gt; 50% 占用率才划算</td></tr>
-    </table>
-
-    <p><strong>简单算账</strong>：H100 服务器整机 ~$30 万，3 年折旧 + 电费 = ~$1.4/小时。如果 GPU 利用率 &lt; 30% 就比租云更贵。中小团队建议租云直到摸清需求量。</p>
+    <p>云价随区域、承诺周期、整机 SKU、网络和供给变化，本教程不保留无日期的“每卡每小时”数字。比较时记录供应商 SKU、地区、日期、最短租期、CPU/RAM/网络配额，并把自建的采购、折旧、电力、制冷、运维和闲置率放进同一张表。</p>
 
     <h3>1.7.5 环境陷阱 5 连发</h3>
 
@@ -334,17 +336,16 @@ curl localhost:9400/metrics  # OpenMetrics 格式</code></pre>
 
     <h2 id="frontier">1.8 研究前沿（2025-2026）</h2>
 
-    <h3>1.8.1 Blackwell 时代：B100 / B200 / GB200 NVL72</h3>
+    <h3>1.8.1 Blackwell 与 Blackwell Ultra：B200、GB200、B300/GB300</h3>
 
     <p>2025 年开始 NVIDIA Blackwell 大规模出货，把"训练 / 推理大模型"的硬件单位从单卡升到<strong>整柜</strong>。</p>
 
     <table>
-      <tr><th>形态</th><th>GPU 数</th><th>fp4 算力</th><th>HBM 总量</th><th>互联</th><th>典型场景</th></tr>
-      <tr><td>B100 (PCIe)</td><td>1</td><td>~7 PF</td><td>192 GB HBM3e</td><td>PCIe Gen5</td><td>tower 推理</td></tr>
-      <tr><td>B200 (SXM)</td><td>1</td><td>~10 PF</td><td>192 GB HBM3e</td><td>NVLink 5</td><td>训练 + 推理</td></tr>
-      <tr><td>GB200 Grace+Blackwell</td><td>1 GPU + 1 Grace CPU</td><td>10 PF</td><td>192 GB GPU + 480 GB LPDDR5X</td><td>NVLink-C2C</td><td>超大模型推理</td></tr>
-      <tr><td>GB200 NVL72</td><td>72 (= 36 GB200)</td><td>1.4 EF (fp4)</td><td>13.8 TB HBM</td><td>NVLink switch 全互联</td><td>千亿模型一柜推理</td></tr>
-      <tr><td>B300 (2025 末)</td><td>1</td><td>~15 PF</td><td>288 GB HBM3e</td><td>NVLink 5</td><td>推理优化版</td></tr>
+      <tr><th>形态</th><th>GPU 数</th><th>HBM</th><th>互联/系统</th><th>官方来源</th></tr>
+      <tr><td>B200</td><td>1</td><td>180 GB HBM3e</td><td>HGX/DGX B200</td><td><a href="https://docs.nvidia.com/cuda/blackwell-tuning-guide/" target="_blank">Blackwell Tuning Guide</a></td></tr>
+      <tr><td>GB200 Grace Blackwell Superchip</td><td>2 Blackwell GPU + 1 Grace CPU</td><td>每 GPU 186 GB；共 372 GB</td><td>NVLink-C2C</td><td><a href="https://www.nvidia.com/en-us/data-center/gb200-nvl72/" target="_blank">GB200 NVL72</a></td></tr>
+      <tr><td>GB200 NVL72</td><td>72</td><td>13.4 TB HBM3e</td><td>72-GPU NVLink domain</td><td><a href="https://www.nvidia.com/en-us/data-center/gb200-nvl72/" target="_blank">系统规格</a></td></tr>
+      <tr><td>B300 / GB300</td><td>每 GPU / 72-GPU rack</td><td>每 GPU 288 GB HBM3e</td><td>Blackwell Ultra</td><td><a href="https://docs.nvidia.com/enterprise-reference-architectures/hgx-ai-factory/latest/components.html" target="_blank">HGX AI Factory components</a></td></tr>
     </table>
 
     <p><strong>关键概念变化</strong>：NVL72 把 72 张 GPU 通过 NVSwitch 全连成"一台逻辑 GPU"，<strong>跨卡带宽达 1.8 TB/s</strong>（接近单卡 HBM 带宽）。这让 TP=72 成为可能，1.8T 参数模型可以塞进一柜推理。</p>
@@ -358,7 +359,7 @@ curl localhost:9400/metrics  # OpenMetrics 格式</code></pre>
       <li><strong>MXFP6 (E3M2 / E2M3)</strong>：6-bit 中间档，激活用</li>
     </ul>
 
-    <p>性能跳跃：fp16 → fp8 → fp4 每步算力翻倍。B200 上 LLM 推理吞吐相比 H100 fp8 再增 2-3 倍。</p>
+    <p>低精度可减少数据字节并启用不同 Tensor Core 路径，但格式转换、scale、shape、质量约束和 memory/compute bound 会共同决定端到端收益；跨 GPU 的峰值不能直接预测 LLM 吞吐。</p>
 
     <h3>1.8.3 模型规模与新范式（2024-2026）</h3>
 
@@ -381,20 +382,9 @@ curl localhost:9400/metrics  # OpenMetrics 格式</code></pre>
       <li><strong>Reasoning models（o1 / R1 风格）</strong>：单个回答可能生成 10-100K 个 thinking token → 推理服务的 <strong>decode 吞吐</strong>变得比 prefill 还关键</li>
     </ol>
 
-    <h3>1.8.4 推理硬件性价比新格局（2026）</h3>
+    <h3>1.8.4 推理硬件选型方法（2026）</h3>
 
-    <table>
-      <tr><th>硬件</th><th>定价 / 小时</th><th>fp8 / fp4 算力</th><th>适合</th></tr>
-      <tr><td>RTX 5090 (Blackwell 消费级)</td><td>~$0.7 (DIY)</td><td>~3 PF fp4</td><td>本地 70B 推理</td></tr>
-      <tr><td>L40S (旧 Ada)</td><td>~$1.5</td><td>362 TF fp16</td><td>13B 边缘服务</td></tr>
-      <tr><td>H200 (Hopper)</td><td>~$3-5</td><td>989 TF fp16</td><td>2024 主流</td></tr>
-      <tr><td>B200 (Blackwell)</td><td>~$6-10</td><td>10 PF fp4</td><td>2025-26 主流</td></tr>
-      <tr><td>GB200 NVL72 (整柜)</td><td>~$300+/小时</td><td>1.4 EF</td><td>训练大模型 / 千亿推理</td></tr>
-      <tr><td>AMD MI300X / MI325X</td><td>~$3-5</td><td>1.3 PF fp16</td><td>显存 192-256 GB，长 context 友好</td></tr>
-      <tr><td>Google TPU v5p / v6 Trillium</td><td>云独占</td><td>~459 TF bf16</td><td>Google 内部 + GCP</td></tr>
-    </table>
-
-    <p>2026 现实：<strong>AMD 和 TPU 真正成为 NVIDIA 的竞争对手</strong>（之前只是替代）。Meta、Microsoft、Google 都在大规模部署非 NVIDIA 推理硬件，主要因为 NVIDIA 供货紧 + 单价高。但 CUDA 生态仍是不可替代的研发起点。</p>
+    <p>不要跨厂商比较没有统一 dtype、dense/sparse、功耗和 workload 的峰值。先用模型权重、KV cache、batch/context 算容量，再用 prefill/decode 的 roofline 判断计算或带宽瓶颈，最后在相同质量门槛与 SLO 下测 goodput。采购价格与云价必须绑定供应商、SKU、地区和日期。</p>
 
     <h3>1.8.5 学习建议（2026 视角）</h3>
 
@@ -406,7 +396,7 @@ curl localhost:9400/metrics  # OpenMetrics 格式</code></pre>
       <li>关注 Triton / CUTLASS 3.x CuTe DSL — 未来 5 年的 kernel 开发语言</li>
     </ul>
 
-    <h2>1.9 常见坑</h2>
+    <h2 id="pitfalls" data-section="pitfalls">常见坑</h2>
     <ul>
       <li><code>nvcc: command not found</code> → CUDA Toolkit 没装或没加 PATH。<code>export PATH=/usr/local/cuda/bin:$PATH</code>。</li>
       <li><code>CUDA driver version is insufficient for CUDA runtime version</code> → 驱动太旧，升级 NVIDIA 驱动到 R535+。</li>
@@ -414,7 +404,277 @@ curl localhost:9400/metrics  # OpenMetrics 格式</code></pre>
       <li>编译报错 <code>unsupported gpu architecture 'compute_xx'</code> → ARCH 参数写错了，按你的 GPU 改 (T4 → sm_75, A100 → sm_80, 4090 → sm_89)。</li>
     </ul>
 
-    <h2>下一步</h2>
+
+    <h2 id="official-guide">1.10 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
+        <p class="chapter-meta-sub">从 deviceQuery 到 fatbin 的完整版图</p>
+        <div class="callout research">
+          <strong>本节定位</strong>：把 NVIDIA 官方
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
+        </div>
+
+    <h3 id="cc">Compute Capability：每张卡的"身份证"</h3>
+    <!-- src: PDF Sec 1.3.1 "Compute Capability and Streaming Multiprocessor Versions", pp. 13 -->
+
+    <p>NVIDIA 给每一代 GPU 分配一个 <strong>Compute Capability (CC)</strong> 号码，形如 <code>X.Y</code>：X 是大版本（架构代），Y 是小版本（同代内的小改）。它<strong>直接对应 SM 版本号</strong>——CC 8.0 的 GPU 上 SM 就标记为 <code>sm_80</code>。这个数字决定了：</p>
+
+    <ul>
+      <li>有哪些硬件指令可用（FP8 → 需 CC ≥ 8.9；TMA / wgmma → 需 CC ≥ 9.0；FP4 → 需 CC ≥ 10.0）</li>
+      <li>各种资源上限（每 SM 最大 thread、shared memory 大小、register file 容量）</li>
+      <li>nvcc 用什么后端编译你的 kernel（<code>-arch=sm_80</code> 意味着"目标 CC 8.0"）</li>
+    </ul>
+
+    <table>
+      <tr><th>CC</th><th>架构代号</th><th>典型卡</th><th>新增的关键特性</th></tr>
+      <tr><td>7.0 / 7.5</td><td>Volta / Turing</td><td>V100, T4</td><td>Tensor Core (fp16), 独立线程调度</td></tr>
+      <tr><td>8.0 / 8.6 / 8.9</td><td>Ampere / Ada</td><td>A100, RTX 30/40, L4, L40S</td><td>cp.async, BF16/TF32, fp8 (8.9)</td></tr>
+      <tr><td>9.0</td><td>Hopper</td><td>H100, H200</td><td>thread block cluster, TMA, wgmma, distributed shared mem</td></tr>
+      <tr><td>10.0 / 12.0</td><td>Blackwell</td><td>B200/GB200 与对应 consumer SKU</td><td>fp4, TMEM, 2-CTA MMA；具体 CC 按 SKU 核验</td></tr>
+    </table>
+
+    <p>关键规律——<strong>"小版本前向兼容、大版本不兼容"</strong>：</p>
+    <ul>
+      <li><strong>cubin 二进制兼容</strong>：同一大版本内，<strong>更高小版本的 GPU 能加载更低小版本的 cubin</strong>（sm_86 可跑 sm_80 cubin），反之不行；大版本之间永远不兼容（sm_86 cubin 在 sm_90 上跑不起来）。</li>
+      <li><strong>PTX 前向兼容</strong>：PTX 是中间语言，<strong>低 CC 的 PTX 可被 JIT 编译到任意更高的 CC</strong>。这是同一份二进制能在未来 GPU 上运行的关键。</li>
+    </ul>
+
+    <div class="callout tip">
+      <strong>实用速查</strong>：在第 1.3 节的 deviceQuery 输出里，<code>Compute capability : 7.5  (sm_75, Turing)</code> 表示这张 GPU 的 CC = 7.5 → 编译时写 <code>-arch=sm_75</code>。完整 CC 列表见 <a href="https://developer.nvidia.com/cuda-gpus" target="_blank">developer.nvidia.com/cuda-gpus</a>。
+    </div>
+
+
+    <h3 id="platform">CUDA 平台栈：你装的到底是什么？</h3>
+    <!-- src: PDF Sec 1.3.2 "CUDA Toolkit and NVIDIA Driver" + 1.3.3 "PTX" + 1.3.4 "Cubins and Fatbins", pp. 13-16 -->
+
+    <p>装完 CUDA 之后系统里多了一堆东西。把它们的角色厘清，调试"驱动太旧"或"sm 版本不对"才知道从哪改。</p>
+
+    <pre class="mermaid">
+    graph TD
+        App["你的 .cu 源码"]
+        NVCC["nvcc 编译器"]
+        PTX["PTX (虚拟 ISA, 文本)<br/>compute_80"]
+        Cubin["cubin (真二进制)<br/>sm_80, sm_86, ..."]
+        Fatbin["fatbin 容器<br/>= 多个 PTX + 多个 cubin"]
+        Exe["可执行文件 / .so"]
+        Driver["NVIDIA Driver<br/>(内核态 + 用户态)"]
+        GPU["物理 GPU<br/>(运行 cubin)"]
+
+        App --> NVCC
+        NVCC --> PTX
+        NVCC --> Cubin
+        PTX --> Fatbin
+        Cubin --> Fatbin
+        Fatbin --> Exe
+        Exe -- "运行时加载" --> Driver
+        Driver -- "选最匹配的 cubin<br/>或 JIT 编译 PTX" --> GPU
+
+        style App fill:#f3f1e8,stroke:#8b1538
+        style GPU fill:#f3f1e8,stroke:#2f5d3a
+    </pre>
+
+    <h4>五件套各自的角色</h4>
+
+    <table>
+      <tr><th>组件</th><th>是什么</th><th>谁装</th><th>怎么查版本</th></tr>
+      <tr><td><strong>NVIDIA Driver</strong></td><td>GPU 的"操作系统"，所有 GPU 用法（图形、CUDA、Vulkan）都走它。版本如 <code>r580</code>。</td><td>系统管理员</td><td><code>nvidia-smi</code> 顶行 "Driver Version: 580.xx"</td></tr>
+      <tr><td><strong>CUDA Toolkit</strong></td><td>编译器（nvcc）+ 头文件 + 库（cuBLAS, cuDNN, cuFFT...）。和 Driver 是<strong>两个独立产品</strong>。</td><td>开发者</td><td><code>nvcc --version</code></td></tr>
+      <tr><td><strong>CUDA Runtime API</strong></td><td>Toolkit 提供的一个"上层 API 库"（libcudart）。你写的 <code>cudaMalloc / cudaMemcpy</code> 都属于它。建在 Driver API 之上。</td><td>跟 Toolkit 一起</td><td>看链接的 libcudart.so 版本</td></tr>
+      <tr><td><strong>CUDA Driver API</strong></td><td>更底层的 API（libcuda），Driver 暴露的。能控制 context、module。本教程不直接用。</td><td>跟 Driver 一起</td><td>跟 Driver 版本一致</td></tr>
+      <tr><td><strong>PTX</strong></td><td>NVIDIA GPU 的"虚拟汇编"，文本格式。一份 PTX 可被 JIT 编译到任意更高 CC 的真二进制。</td><td>nvcc 产出</td><td><code>cuobjdump --dump-ptx</code></td></tr>
+      <tr><td><strong>cubin</strong></td><td>真正的 SM 二进制，只对特定 sm_XY 有效（如 sm_80）。</td><td>nvcc + ptxas 产出</td><td><code>cuobjdump --dump-elf-symbols</code></td></tr>
+      <tr><td><strong>fatbin</strong></td><td>容器格式，<strong>同时塞进多份 PTX + 多份 cubin</strong>，运行时 Driver 自动挑最匹配的。</td><td>nvcc 默认产出</td><td><code>cuobjdump app.out</code></td></tr>
+    </table>
+
+    <h4>nvidia-smi 显示的 "CUDA Version: 12.6" 到底是什么？</h4>
+
+    <div class="callout warn">
+      <strong>新手最大的混淆</strong>：<code>nvidia-smi</code> 顶部那行 "Driver Version: 580.xx  CUDA Version: 12.6" 的 "CUDA Version" 指的是<strong>这个驱动最高支持到 CUDA 12.6 Toolkit</strong>，<strong>不是</strong>你实际装的 Toolkit 版本。
+      <br><br>
+      真正用 <code>nvcc --version</code> 看到的可能是 CUDA 12.4——这说明 nvcc 编出来的程序需要 12.4+ 兼容的 Driver（580.x 满足，没问题）。<strong>规则</strong>：Driver 版本必须 ≥ 编译时用的 Toolkit 要求的最小 Driver 版本。
+    </div>
+
+    <h4>fatbin 的好处：一份二进制走天下</h4>
+
+    <p>编译时给 nvcc 列一串目标架构，它会把每个架构的 cubin + 一份"最高级 PTX"塞进 fatbin：</p>
+
+    <pre><code class="language-bash"># 同时支持 T4 (sm_75) / A100 (sm_80) / H100 (sm_90)
+    nvcc kernel.cu \
+         -gencode arch=compute_75,code=sm_75 \
+         -gencode arch=compute_80,code=sm_80 \
+         -gencode arch=compute_90,code=sm_90 \
+         -gencode arch=compute_90,code=compute_90 \   # 多塞一份 PTX, 给未来卡 JIT
+         -o app
+
+    # 偷懒写法 (CUDA 11.5+): 自动列出所有"主流" CC
+    nvcc kernel.cu -arch=all-major -o app
+
+    # 只编当前这张卡 (开发期最快, 但二进制不能移植)
+    nvcc kernel.cu -arch=native -o app</code></pre>
+
+    <p>运行时驱动按顺序找：① 当前 GPU 有完全匹配的 cubin？用它。② 没有但有同大版本更高小版本的 cubin？也行。③ 都没有但有 PTX？JIT 编译（第一次跑会慢一点，结果缓存在 ~/.nv/ComputeCache）。④ 都没有 → 报 <code>no kernel image is available for execution on the device</code>。</p>
+
+    <div class="callout tip">
+      <strong>本教程的选择</strong>：<code>code/chNN_xxx/Makefile</code> 默认用 <code>ARCH=sm_80</code> 编单架构 cubin，让学员快速看到结果。生产部署的 LLM 推理框架（vLLM、SGLang）发布二进制时<strong>必走 fatbin</strong>，否则用户换张卡就跑不起来。
+    </div>
+
+
+    <h3 id="jit">JIT 编译：fatbin 里那份 PTX 在干嘛</h3>
+    <!-- src: PDF Sec 1.3.4.3 "Just-in-Time Compilation", pp. 16 -->
+
+    <p>fatbin 里塞的 PTX 不是给你看的（虽然能 dump 出来），是<strong>为了让程序能跑在 nvcc 编译时还不存在的 GPU 上</strong>。流程：</p>
+
+    <ol>
+      <li>程序启动，Driver 加载第一个 kernel</li>
+      <li>Driver 检查 fatbin：当前 GPU 是 sm_120，fatbin 里没有 sm_120 cubin，但有一份 compute_90 PTX</li>
+      <li>Driver 调用<strong>内置的 PTX → cubin 编译器</strong>，把 PTX 编成 sm_120 cubin（这就是 JIT compilation）</li>
+      <li>JIT 编译完的 cubin 缓存到 <code>~/.nv/ComputeCache</code>（Linux）或 <code>%APPDATA%\NVIDIA\ComputeCache</code>（Windows）</li>
+      <li>后续运行直接读 cache，不再 JIT</li>
+    </ol>
+
+    <div class="callout warn">
+      <strong>JIT 的代价</strong>：第一次运行可能多 1-5 秒（大 kernel 更慢）。生产推理服务<strong>启动延迟敏感</strong>，必须用 <code>-arch=sm_XX</code> 编当前 GPU 的 cubin，避免 JIT。或者预热——启动后立刻跑一遍所有 kernel，让 JIT 完成。
+    </div>
+
+    <h4>控制 JIT 行为的环境变量</h4>
+
+    <table>
+      <tr><th>环境变量</th><th>作用</th></tr>
+      <tr><td><code>CUDA_CACHE_DISABLE=1</code></td><td>关闭 JIT 缓存。<strong>每次启动都 JIT</strong>，调试用。</td></tr>
+      <tr><td><code>CUDA_CACHE_PATH=/path</code></td><td>改 cache 目录（多用户共享机器有用）</td></tr>
+      <tr><td><code>CUDA_CACHE_MAXSIZE=4294967296</code></td><td>cache 上限（字节，默认 1 GB）</td></tr>
+      <tr><td><code>CUDA_MODULE_LOADING=LAZY</code></td><td>开启 lazy loading（CUDA 11.7+）：kernel 第一次用才加载，启动更快</td></tr>
+      <tr><td><code>CUDA_FORCE_PTX_JIT=1</code></td><td>强制走 PTX → JIT，忽略 cubin。测试 PTX 兼容性用。</td></tr>
+    </table>
+
+    <h4>NVRTC：运行时编译 CUDA C++ → PTX</h4>
+
+    <p>PyTorch、Triton、TVM 等框架不会预编译每种张量 shape 的 kernel——它们在运行时用 <strong>NVRTC</strong>（NVIDIA Runtime Compilation Library）把生成的 CUDA C++ 字符串<strong>临时编译成 PTX</strong>，再交给 Driver JIT 成 cubin。</p>
+
+    <pre><code class="language-cpp">// NVRTC 用法骨架 (本教程不深入)
+    #include &lt;nvrtc.h&gt;
+    const char* src = "__global__ void k() { /* ... */ }";
+    nvrtcProgram prog;
+    nvrtcCreateProgram(&amp;prog, src, "k.cu", 0, nullptr, nullptr);
+    nvrtcCompileProgram(prog, 0, nullptr);          // 编出 PTX 字符串
+    size_t ptx_size; nvrtcGetPTXSize(prog, &amp;ptx_size);
+    std::string ptx(ptx_size, '\0');
+    nvrtcGetPTX(prog, ptx.data());                  // → 传给 cuModuleLoadData() 加载执行</code></pre>
+
+    <p>第 14 章的 Mini-LLM 不用 NVRTC（全部预编译），但生产框架不可避免。知道它存在就行。</p>
+
+
+    <h3 id="hetero">异构系统的两套内存：host vs device</h3>
+    <!-- src: PDF Sec 1.2.1 "Heterogeneous Systems" + 1.2.3 "GPU Memory", pp. 5, 11-12 -->
+
+    <p>CUDA 的世界里有两个"主语"，全文都会用到，先固定下来：</p>
+
+    <table>
+      <tr><th>词</th><th>= 什么</th><th>有自己的内存吗</th></tr>
+      <tr><td><strong>host</strong></td><td>CPU + 它直连的 DRAM</td><td>有，叫 <strong>host memory / system memory</strong></td></tr>
+      <tr><td><strong>device</strong></td><td>GPU + 它直连的 HBM/GDDR</td><td>有，叫 <strong>device memory / global memory</strong></td></tr>
+      <tr><td><strong>kernel</strong></td><td>跑在 device 上的函数（要被千万个 thread 并行执行那种）</td><td>—</td></tr>
+      <tr><td><strong>kernel launch</strong></td><td>从 host 启动一次 kernel 在 device 上跑</td><td>—</td></tr>
+    </table>
+
+    <pre class="mermaid">
+    graph LR
+        subgraph host["host (CPU 侧)"]
+          CPU["CPU cores"] --- HDRAM["host memory<br/>DDR4/5, ~50 GB/s"]
+        end
+        subgraph device["device (GPU 侧)"]
+          SM["SM × N"] --- GMEM["global memory<br/>HBM, ~1-3 TB/s"]
+          SM --- SMEM["shared memory<br/>SRAM, on-chip"]
+        end
+        HDRAM -. "PCIe / NVLink<br/>~16-128 GB/s" .- GMEM
+        style host fill:#f3f1e8,stroke:#8b1538
+        style device fill:#f3f1e8,stroke:#2f5d3a
+    </pre>
+
+    <h4>三种数据搬运</h4>
+
+    <table>
+      <tr><th>方向</th><th>简称</th><th>带宽</th><th>用什么 API</th></tr>
+      <tr><td>host → device</td><td><strong>H2D</strong></td><td>受 PCIe 限：6-30 GB/s</td><td><code>cudaMemcpy(dst, src, n, cudaMemcpyHostToDevice)</code></td></tr>
+      <tr><td>device → host</td><td><strong>D2H</strong></td><td>同上</td><td><code>cudaMemcpy(..., cudaMemcpyDeviceToHost)</code></td></tr>
+      <tr><td>device → device</td><td><strong>D2D</strong></td><td>HBM 全速：250 GB/s - 3 TB/s</td><td><code>cudaMemcpy(..., cudaMemcpyDeviceToDevice)</code></td></tr>
+    </table>
+
+    <div class="callout tip">
+      <strong>记住数据移动边界</strong>：D2D 与 H2D/D2H 走不同链路，差距取决于 GPU 显存和主机互联。所以 LLM 推理通常让权重常驻 device，只把必要输入输出跨边界传输；1.4 节会在本机验证差距。
+    </div>
+
+    <h4>设备代码、主机代码的物理隔离</h4>
+
+    <p>这是新手最难绕过的一关：</p>
+
+    <div class="callout danger">
+      <strong>host 代码不能直接 deref device 指针</strong>。<code>float* d_x; cudaMalloc(&amp;d_x, ...); d_x[0] = 1.0f;</code> 在 host 上是<strong>段错误</strong>——<code>d_x</code> 指向的物理内存在 GPU 上，CPU 看不见。
+      <br><br>
+      反过来 device 代码也不能 deref host 指针（除非那块内存被 page-lock + 显式 map，第 8 章讲）。
+      <br><br>
+      唯一例外是 <strong>Unified Memory</strong>（<code>cudaMallocManaged</code>），CUDA 替你在背后搬运。本教程不依赖它（让你看清数据流），但工业代码越来越爱用。
+    </div>
+
+    <h4>"统一虚拟地址空间" (UVA) ≠ 统一内存</h4>
+
+    <p>容易混淆的两个名词：</p>
+
+    <ul>
+      <li><strong>UVA (Unified Virtual Address Space)</strong>：所有 CPU 和 GPU 的内存分配在<strong>同一个虚拟地址空间</strong>里有唯一地址。这意味着拿到一个指针 <code>p</code>，可以用 <code>cudaPointerGetAttributes(&amp;attr, p)</code> 查出它属于 CPU 还是哪张 GPU。<strong>所有现代系统都有 UVA</strong>。但 UVA 并<strong>不</strong>意味着 CPU 能直接读 GPU 内存——只是地址不会冲突。</li>
+      <li><strong>Unified Memory / Managed Memory</strong>：<code>cudaMallocManaged</code> 分配的内存，CUDA Driver 替你<strong>按需迁移到访问者一侧</strong>。CPU 访问就搬到 host，GPU 访问就搬到 device。代价：迁移有延迟，性能不可预测。</li>
+    </ul>
+
+
+    <h3 id="warp-intro">Warp 与 SIMT：32 个 thread 是一辆"小巴"</h3>
+    <!-- src: PDF Sec 1.2.2.2 "Warps and SIMT", pp. 7-10 -->
+
+    <p>"GPU 同时跑数千 thread" 这句话是真的，但 thread 不是一个个独立调度的——它们<strong>每 32 个一组打包成 warp</strong>，整组一起执行同一条指令。理解 warp 是后面所有性能讨论的前提。</p>
+
+    <h4>SIMT = "Single Instruction, Multiple Threads"</h4>
+
+    <p>同一个 warp 的 32 个 thread <strong>共享一个 PC（指令指针）</strong>。每个 cycle 整个 warp 一起执行同一条指令，但每个 thread 有自己的寄存器、自己的数据：</p>
+
+    <pre><code>cycle t:    所有 32 thread 都在执行 `LDG  r1, [rA + r0*4]`  ← 同一条指令
+                但 thread 0 加载 a[0]
+                    thread 1 加载 a[1]
+                    ...
+                    thread 31 加载 a[31]
+
+    cycle t+1:  所有 32 thread 都在执行 `FADD r2, r1, r3`
+                但每个 thread 操作自己的 r1, r3, r2</code></pre>
+
+    <p>这就是 SIMT——instruction 是 single 的，threads 是 multiple 的，每个 thread 看到的<strong>数据</strong>不同。和 CPU 上的 SIMD（AVX、SVE）有共通也有区别：</p>
+
+    <table>
+      <tr><th>对比</th><th>SIMD (CPU)</th><th>SIMT (GPU)</th></tr>
+      <tr><td>编程模型</td><td>程序员写"一条指令处理 8 个 float"</td><td>程序员写"一个 thread 处理 1 个 float"，warp 帮你打包</td></tr>
+      <tr><td>分支</td><td>整个 vector 共享 PC，分支困难</td><td>每个 thread 概念上独立 PC，<strong>支持分支</strong>但有代价</td></tr>
+      <tr><td>数据宽度</td><td>固定（AVX 256 / 512）</td><td>固定 32 thread/warp，但每 thread 数据类型自由</td></tr>
+    </table>
+
+    <h4>Warp Divergence —— 分支的代价</h4>
+
+    <p>warp 内 32 个 thread 必须执行同一条指令。如果代码里有 <code>if (cond) { A; } else { B; }</code>，部分 thread 走 A、部分走 B 时怎么办？答案：</p>
+
+    <div class="callout warn">
+      <strong>硬件用 mask 把走错路的 lane 关掉</strong>，所有 thread 先一起执行 A 分支（cond=false 的 thread 不写结果），再一起执行 B 分支（cond=true 的 thread 不写结果）。结果：<strong>warp 内分支 → 两段都跑，没省时间</strong>。这叫 <span class="term" data-en="warp divergence">warp 分歧</span>。
+    </div>
+
+    <p>所以 GPU kernel 的第一性原理：</p>
+    <ol>
+      <li><strong>同一 warp 的 32 个 thread 尽量走同一条路</strong>（写代码时按 warp 边界对齐 if 条件）</li>
+      <li><strong>block 大小总是 32 的倍数</strong>（否则最后一个 warp 部分 lane 浪费）</li>
+      <li><strong>访存按 warp 整体规划</strong>（这就是后面要讲的"coalesced memory access"）</li>
+    </ol>
+
+    <p>第 4 章会用动画演示 divergence，第 5 章会讲 coalescing。这里先记住"warp = 32 thread 同步执行"。</p>
+
+    <div class="callout tip">
+      <strong>为什么是 32？</strong>历史选择——NVIDIA 从 G80 (2006) 就定下来了。AMD 的 wavefront 是 64（RDNA 后改 32）。Intel Xe 是 16 或 32。32 的好处：和很多 cache line / memory transaction 大小匹配（32 × 4B = 128B = 一次 L1 access）。
+    </div>
+
+    <h2 id="next" data-section="next">下一章导览</h2>
     <p>环境就绪后，第 2 章我们写真正的第一个 kernel，理解 <code>&lt;&lt;&lt;grid, block&gt;&gt;&gt;</code> 这个看起来很怪的语法到底在干什么。</p>
 
     <nav class="chapter-nav">

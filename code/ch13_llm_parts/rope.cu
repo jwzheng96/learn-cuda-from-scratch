@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 对奇数 token 数的张量执行 in-place RoPE
+ * 参数: T=17, D=64（源码内）
+ * 预期输出: RoPE CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch13-llm-parts/index.html#rope
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // rope.cu — Rotary Position Embedding, in-place along the last dim.
 //
@@ -29,7 +36,7 @@ __global__ void rope_inplace_kernel(float* x, int T, int D, float base) {
 }
 
 int main() {
-    int T = 512, D = 64;
+    int T = 17, D = 64;
     auto h = make_random(T * D, 1);
     auto href = h;
     cpu_ref::rope_inplace(href.data(), T, D);

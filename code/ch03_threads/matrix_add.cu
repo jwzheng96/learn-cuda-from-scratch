@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 使用二维 grid/block 实现带边界判断的矩阵加法
+ * 参数: --M=1023 --N=1025
+ * 预期输出: mat_add CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch03-threads/index.html#matrix-add
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // matrix_add.cu — 2D grid/block for element-wise matrix add.
 //

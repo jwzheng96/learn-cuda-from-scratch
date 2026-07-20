@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 使用 shared memory 完成 block 级 partial reduction
+ * 参数: N=1003（源码内边界用例）
+ * 预期输出: block_sum_shared 与 CPU sum 在容差内 PASS
+ * 对应 HTML 锚点: docs/ch05-memory/index.html#shared
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // shared_demo.cu — first taste of __shared__ memory: tile-based reduction.
 //
@@ -35,7 +42,7 @@ __global__ void block_sum_shared(const float* x, float* partial, int n) {
 }
 
 int main() {
-    const int N = 1 << 20;                 // 1M
+    const int N = 1003;                    // partial final block on purpose
     auto hx = make_random(N, 7);
     DeviceBuffer<float> dx(N);
     dx.copy_from_host(hx.data());
@@ -51,9 +58,6 @@ int main() {
     dpart.copy_to_host(hpart.data());
     float sum = 0; for (float v : hpart) sum += v;
     float ref = cpu_ref::sum(hx.data(), N);
-    std::printf("GPU partial-sum:  %.6f\n", sum);
-    std::printf("CPU reference :   %.6f\n", ref);
-    std::printf("abs diff      :   %.3e  (浮点累加顺序不同, 1e-3 量级正常)\n",
-                std::fabs(sum - ref));
+    report("block_sum_shared", allclose(&sum, &ref, 1, 1e-3f, 1e-3f));
     return 0;
 }

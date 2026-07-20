@@ -15,7 +15,7 @@
       <ol start="5"><li><a href="../ch05-memory/index.html">内存层级</a></li><li><a href="../ch06-tile/index.html">Shared Memory & Tile</a></li><li><a href="../ch07-reduce/index.html">Reduction & Scan</a></li><li><a href="../ch08-async/index.html">性能分析与异步</a></li></ol>
       <div class="stage">C · LLM</div>
       <ol start="9"><li><a href="../ch09-gemm/index.html">GEMM 深入</a></li><li><a href="../ch10-softmax/index.html">Softmax & Norm</a></li><li><a href="../ch11-attention/index.html" class="current">Attention 入门</a></li><li><a href="../ch12-flashattn/index.html">FlashAttention</a></li><li><a href="../ch13-llm-parts/index.html">LLM 必备零件</a></li><li><a href="../ch14-mini-llm/index.html">Capstone Mini-LLM</a></li></ol>
-      <div class="stage">附录</div><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
+      <div class="stage">D · 推理引擎基础</div><ol start="15"><li><a href="../ch15-profiling/index.html">GPU Profiling 实战</a></li></ol><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
     </nav>
   </aside>
 
@@ -23,7 +23,7 @@
     <h1>第 11 章 · Attention 入门</h1>
     <div class="chapter-meta"><span>⏱️ 70 分钟</span><span>🎯 写出 SDPA</span><span>📂 code/ch11_attention/</span></div>
 
-    <h2>学习目标</h2>
+    <h2 id="goals" data-section="goals">学习目标</h2>
     <ul>
       <li>把"<strong>缩放点积注意力</strong>"翻译成代码：QKᵀ → softmax → ·V</li>
       <li>实现 <strong>fused QKV projection</strong>（1 个 GEMM 代替 3 个）</li>
@@ -31,7 +31,11 @@
       <li>会处理 causal mask</li>
     </ul>
 
-    <h2>11.1 数学复习</h2>
+    <h2 id="prerequisites" data-section="prerequisites">前置知识</h2>
+    <p>已完成 Ch09–10，能实现 GEMM、数值稳定 Softmax，并理解 row-major 张量布局。</p>
+
+    <h2 id="concepts" data-section="concepts">核心概念</h2>
+    <h3>11.1 数学复习</h3>
     <p>Scaled Dot-Product Attention (single head, single batch):</p>
 <pre><code>S = Q @ K^T / sqrt(D)     # (T, T)
 P = softmax_row(S + mask) # (T, T)
@@ -42,7 +46,8 @@ O = P @ V                 # (T, D)</code></pre>
       <li>causal mask：自回归生成时，token i 不能看到 j&gt;i 的 token，所以 S[i,j&gt;i] = -∞</li>
     </ul>
 
-    <h2 id="fused-qkv">11.2 Fused QKV Projection</h2>
+    <h2 id="code" data-section="code">关键代码</h2>
+    <h3 id="fused-qkv">11.2 Fused QKV Projection</h3>
     <p>输入 X: (T, D)。原本要做三次 GEMM：</p>
 <pre><code>Q = X @ W_q   (T, D) @ (D, D)
 K = X @ W_k
@@ -115,24 +120,25 @@ graph LR
 
     <p>两次完整的 T×T 显存读写——这就是 FlashAttention 要彻底干掉的地方。</p>
 
-    <h2>11.5 性能与瓶颈</h2>
+    <h2 id="output" data-section="output">运行结果</h2>
+    <h3>11.5 性能与瓶颈</h3>
     <table>
       <tr><th>T</th><th>D</th><th>S 显存</th><th>朴素 ms (T4)</th><th>FlashAttn ms (Ch12)</th></tr>
-      <tr><td>256</td><td>64</td><td>0.25 MiB</td><td>~0.4</td><td>~0.1</td></tr>
-      <tr><td>1024</td><td>64</td><td>4 MiB</td><td>~5</td><td>~0.6</td></tr>
-      <tr><td>4096</td><td>64</td><td>64 MiB</td><td>~85</td><td>~5</td></tr>
-      <tr><td>16384</td><td>128</td><td>1 GiB</td><td>OOM</td><td>~80</td></tr>
+      <tr><td>256</td><td>64</td><td>0.25 MiB</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>1024</td><td>64</td><td>4 MiB</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>4096</td><td>64</td><td>64 MiB</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>16384</td><td>128</td><td>1 GiB</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
     </table>
     <p>长上下文场景下 FlashAttention 不是"快几倍"——是"能不能跑"的差别。</p>
 
-    <h2>11.6 自检</h2>
+    <h2 id="checklist" data-section="checklist">自检清单</h2>
     <details><summary>Q1: 为什么 attention 要除 √D？</summary><p>D 维度的 dot product 会随 D 增大变大（方差 = D）。除 √D 把 logits 方差归一到 1，避免 softmax 进饱和区梯度消失。</p></details>
     <details><summary>Q2: causal mask 为啥用 -1e30 不用 -inf？</summary><p>fp32 里 -inf 也行，但 fp16 里 -inf - 大数 可能产生 NaN（uncovered subtraction）。-1e30 在 fp32 里 exp(-1e30) = 0 同效果，且更稳。</p></details>
     <details><summary>Q3: multi-head 怎么处理？</summary><p>把 Q, K, V 改成 (B, H, T, D) 4D 张量。最简单的实现：每 head 一个 grid block，复用 single-head kernel。fused QKV 时 W_qkv = (D, 3*H*D)。</p></details>
     <details><summary>Q4: GQA 是什么？</summary><p>Grouped Query Attention：多个 Q head 共享同一组 K/V head。Llama 2/3、Mistral 都用。好处：KV cache 显存减小（H_kv &lt; H_q），decode 阶段更快。</p></details>
     <details><summary>Q5: attention 的 FLOPs 算多少？</summary><p>QKᵀ: 2·T²·D，PV: 2·T²·D，加 softmax 的少量 FLOPs。总共 ≈ 4·T²·D。所以 T 翻倍 FLOPs 翻 4 倍，T=8K 时 attention 已经超过 GEMM 部分的成本。</p></details>
 
-    <h2>11.7 练习</h2>
+    <h2 id="exercises" data-section="exercises">练习题</h2>
     <ol>
       <li>把 <code>attention_naive</code> 扩成 multi-head：B=1, H=4, T=128, D=64。</li>
       <li>给 <code>fused_qkv</code> 用 Ch9 的 <code>gemm_reg_tile</code> 替换 tiled gemm，看是否更快。</li>
@@ -178,7 +184,7 @@ attention(Q[b, h, :, :], K[b, g, :, :], V[b, g, :, :]) → O[b, h, :, :]</code><
       <tr><td>瓶颈</td><td>compute-bound (大 GEMM + T² attn)</td><td>memory-bound (小 GEMV + 全 KV 读)</td></tr>
       <tr><td>Tensor Core 利用率</td><td>高 (大批量)</td><td>低 (M=1)</td></tr>
       <tr><td>典型优化</td><td>FlashAttention v2, fused QKV</td><td>FlashAttention v2-decode, paged KV, 量化, spec decoding</td></tr>
-      <tr><td>典型耗时 (Llama-7B, A100)</td><td>~200 ms / 2K prompt</td><td>~15-25 ms / token</td></tr>
+      <tr><td>耗时采集</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
     </table>
 
     <h3>为什么要分两个 kernel</h3>
@@ -205,7 +211,7 @@ if (j_lo &gt; i_hi) continue;             // skip 这个 K/V tile
 if (j_hi &lt;= i_lo) compute_no_mask();   // 不用 mask
 else compute_with_mask();              // 部分 mask</code></pre>
 
-    <p>对长 context (T=32K)，causal mask 让一半 tile 可以 skip → attention 实际只算 N²/2。FlashAttention v2 的 causal 实现就是这样。</p>
+    <p>对长 context，causal mask 让大量上三角 tile 可以 skip；精确节省取决于 tile 大小和调度方式。FlashAttention v2 的 causal 实现会利用这个结构，但仍要处理负载均衡。</p>
 
     <h3>11.8.4 长 context 的工业方案</h3>
 
@@ -233,10 +239,10 @@ else compute_with_mask();              // 部分 mask</code></pre>
     <h3>11.8.6 attention 在 LLM 推理总耗时中的占比</h3>
     <table>
       <tr><th>场景</th><th>attention 占比</th><th>主导算子</th></tr>
-      <tr><td>短 prompt (T=128), batch=1</td><td>~10%</td><td>FFN GEMM</td></tr>
-      <tr><td>长 prompt (T=8K) prefill</td><td>~50-70%</td><td>attention</td></tr>
-      <tr><td>decode (任意 T)</td><td>~20-40%</td><td>weight load</td></tr>
-      <tr><td>大 batch (B=64) decode</td><td>~40-60%</td><td>attention (KV 累加)</td></tr>
+      <tr><td>短 prompt (T=128), batch=1</td><td>TODO(on GPU)</td><td>FFN GEMM 常见</td></tr>
+      <tr><td>长 prompt (T=8K) prefill</td><td>TODO(on GPU)</td><td>attention 常见</td></tr>
+      <tr><td>decode (任意 T)</td><td>TODO(on GPU)</td><td>weight load / KV 读</td></tr>
+      <tr><td>大 batch (B=64) decode</td><td>TODO(on GPU)</td><td>attention (KV 累加)</td></tr>
     </table>
     <p>所以：短 prompt 优化 FFN，长 prompt 优化 attention（FlashAttention），decode 优化权重加载（量化），大 batch 优化 PagedAttention。</p>
 
@@ -244,7 +250,7 @@ else compute_with_mask();              // 部分 mask</code></pre>
 
     <h3>11.9.1 Multi-head Latent Attention (MLA) — DeepSeek 杀器</h3>
 
-    <p>DeepSeek-V2/V3 引入，<strong>KV cache 显存比 MHA 减 ~7×</strong>，是 2024 最有影响的架构创新之一。</p>
+    <p>DeepSeek-V2/V3 引入，核心价值是把完整 K/V cache 压到 latent 表示里；显存节省比例由 latent 维度、head 数和 dtype 决定，应按模型配置计算。</p>
 
 <pre><code>// 标准 MHA: cache K, V shape (T, n_head, d_head), 共 2 × n_head × d_head
 // MLA: 把 K/V 投影到低维潜空间 c_kv (T, d_c)
@@ -252,7 +258,7 @@ c_kv = X @ W_DKV    # (T, d_c)        d_c=512 远小于 n_head*d_head
 K_h  = c_kv @ W_UK[h] + position      # 各 head 上投影回 d_head
 V_h  = c_kv @ W_UV[h]
 
-// 关键: cache 的是 c_kv 而非 K/V → 7× 缩小</code></pre>
+// Key point: cache c_kv instead of full K/V; compute bytes from model config.</code></pre>
 
     <p>工程关键："吸收"<strong>W_UK 进 W_Q</strong>，让 Q @ K^T 直接 = Q' @ c_kv^T，<strong>不必构造完整 K</strong>：</p>
 <pre><code>Q @ K^T = (Q @ W_UK^T) @ c_kv^T
@@ -318,7 +324,7 @@ V_h  = c_kv @ W_UV[h]
 softmax    │
 attention ─┼─ GQA         Llama 2/3, Mistral — 当前实用主流
  O(N²)     │
-           └─ MLA         DeepSeek V2/V3 — KV cache 减 7×
+           └─ MLA         DeepSeek V2/V3 — KV cache 结构性压缩
 
            ┌─ Sliding W.  Mistral 7B, 长 context 推理
 sparse    ─┼─ NSA / MoBA  DeepSeek / Kimi 2025
@@ -335,7 +341,7 @@ SSM        │
 
     <p>对工程师的影响：单一 attention kernel 不够。生产推理引擎需要 <strong>FlashInfer / xFormers / FlexAttention</strong> 这种"attention dispatch 层"，根据模型自动选 backend。</p>
 
-    <h2>11.10 常见坑</h2>
+    <h2 id="pitfalls" data-section="pitfalls">常见坑</h2>
     <ul>
       <li>causal mask 写错方向（j&lt;i 还是 j&gt;i）→ 模型胡言乱语</li>
       <li>scale 写成 D 而不是 sqrt(D) → softmax 几乎是 one-hot，模型急于自我重复</li>
@@ -346,6 +352,170 @@ SSM        │
       <li>Mamba + Attn 混合模型推理时，把不同层 KV cache 当一样大小处理 → 跨层显存计算错</li>
       <li>Reasoning 模型 max_tokens 设小（如 4K），实际 thinking 要 30K → 模型被截断输出乱码</li>
     </ul>
+
+    <h2 id="official-guide">11.11 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
+        <p class="chapter-meta-sub">Memory Traffic 分析、MHA/MQA/GQA layout、Causal Mask 优化</p>
+        <div class="callout research">
+          <strong>本节定位</strong>：把 NVIDIA 官方
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
+        </div>
+
+    <h3>朴素 attention 的 HBM 流量公式</h3>
+
+    <p>11.5 节给了"T=4096, D=64, S 占 64 MiB"的结果，但没拆账。这里用 CUDA Programming Guide 13.2 <em>Asynchronous Data Copies</em> 的 transaction-bytes 视角分析朴素三阶段 attention：</p>
+
+    <p>设单头 (single-head): Q, K, V 形状均为 (T, D)；fp16 = 2 字节。</p>
+
+    <table>
+      <tr><th>阶段</th><th>读 (HBM → SM)</th><th>写 (SM → HBM)</th><th>FLOPs</th><th>算术强度 (FLOP/byte)</th></tr>
+      <tr><td>① QKᵀ kernel</td><td>2·T·D·2 (Q+K)</td><td>T²·4 (S fp32)</td><td>2·T²·D</td><td>D / (1 + T/D)</td></tr>
+      <tr><td>② softmax kernel</td><td>T²·4 (S)</td><td>T²·2 (P fp16)</td><td>~5·T²</td><td>~0.8</td></tr>
+      <tr><td>③ PV kernel</td><td>T²·2 + T·D·2 (P+V)</td><td>T·D·2 (O)</td><td>2·T²·D</td><td>D / (1 + T/D)</td></tr>
+      <tr><td><strong>总计</strong></td><td><strong>~6·T²</strong> 字节</td><td><strong>~6·T²</strong> 字节</td><td>~4·T²·D</td><td>~0.7·D</td></tr>
+    </table>
+
+    <p>关键观察：</p>
+    <ul>
+      <li>当 <strong>T &gt;&gt; D</strong> 时，HBM 流量被 <strong>T² 项</strong>主导（S 和 P 反复读写）。</li>
+      <li>FLOPs 也是 T² 但只系数 ~4·D。算术强度 ~0.7·D：D=64 时 ~45 FLOP/byte——远低于 A100 fp16 算力/带宽比 = 312 TF / 2 TB/s = 156 FLOP/byte → <strong>memory-bound</strong>。</li>
+      <li>FlashAttention 把 S, P 完全消除在 HBM 上（只走 shared），HBM 流量直降到 ~4·T·D（只剩 Q/K/V/O 各一遍），算术强度涨到 ~T·D / (T·D) = ~T——T=2048 时 ~2048 FLOP/byte，<strong>compute-bound</strong>。</li>
+    </ul>
+
+    <pre class="mermaid">
+    graph LR
+        Naive["朴素三阶段<br/>HBM: 12·T² + 6·T·D B<br/>算术强度 ~0.7·D<br/>memory-bound"]
+        FA["FlashAttention<br/>HBM: ~8·T·D B<br/>算术强度 ~T<br/>compute-bound (大 T)"]
+        Naive -.->|"省去 S, P 物化"| FA
+        style Naive fill:#f3f1e8,stroke:#a82c30
+        style FA fill:#f3f1e8,stroke:#2f5d3a
+    </pre>
+
+    <p>这就是为什么下一章的"省 HBM"常常直接体现在端到端速度上：不是 FLOPs 省了，而是把中间矩阵从 HBM 移回 shared/register，让 roofline 落点从 memory-bound 往 compute-bound 移动。具体加速必须按序列长度、head_dim、dtype 和实现测量。</p>
+
+
+    <h3>Causal mask 的 tile-level skip 收益量化</h3>
+
+    <p>11.8.3 给了 block-level skip 代码，"causal 让一半 tile 可以 skip → 复杂度 O(T²/2)"——这只是 FLOPs 账。完整收益还有 <strong>负载均衡</strong>，分两个维度看：</p>
+
+    <table>
+      <tr><th>tile 数 (Br=Bc=64, T=4096)</th><th>朴素 (无 skip)</th><th>tile-level skip</th><th>elementwise mask</th></tr>
+      <tr><td>Q tile × K/V tile</td><td>64 × 64 = 4096</td><td>~2080 (~一半 + 对角线)</td><td>同朴素</td></tr>
+      <tr><td>S 全部 compute FLOPs</td><td>4·T²·D</td><td>~2·T²·D</td><td>4·T²·D</td></tr>
+      <tr><td>跨 Q tile 的 max FLOPs (调度不均)</td><td>1× (均匀)</td><td>1.95× (最后 Q tile 算 64 个, 第 0 Q tile 算 1 个)</td><td>1× (但全 mask 项)</td></tr>
+      <tr><td>耗时 vs 无 mask</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+    </table>
+
+    <div class="callout warn">
+      <strong>FA v2 用 fixed work per block + persistent kernel 缓解负载不均：</strong>
+      PG §4.12 表格指出"fixed work per block"虽然 load balance 好，但 cluster launch control (Blackwell sm_100+) 才能做 <em>work stealing</em>。FA v2 在 sm_80/sm_90 上用 <strong>persistent CTAs</strong>（block 数 = SM 数, 内部 grid-stride loop 抢 Q tile）缓解 causal long context 的尾部负载不均；收益要看 SM idle 和各 CTA 工作量分布。
+    </div>
+
+
+
+    <h3>KV cache 的 VMM 视角：为什么 PagedAttention 选 16 token / 页</h3>
+
+    <p>vLLM 的 PagedAttention block size 是软件层设计选择；CUDA Programming Guide 13.2 的 <em>Virtual Memory Management</em> 章节则给出底层虚拟内存映射约束，两者不能直接等同：</p>
+
+    <pre><code class="language-cpp">// 查询当前 GPU 的最小可分配粒度
+    size_t granularity = 0;
+    CUmemAllocationProp prop = {};
+    prop.type           = CU_MEM_ALLOCATION_TYPE_PINNED;
+    prop.location.type  = CU_MEM_LOCATION_TYPE_DEVICE;
+    prop.location.id    = device;
+    prop.requestedHandleTypes = CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR;
+
+    cuMemGetAllocationGranularity(&amp;granularity, &amp;prop,
+                                  CU_MEM_ALLOC_GRANULARITY_MINIMUM);
+    // Print this value; do not assume it is identical across GPUs/drivers.
+    </code></pre>
+
+    <p>先用 <code>cuMemGetAllocationGranularity</code> 查询目标 GPU/driver 的最小粒度，再设计 KV cache 块大小。一个 KV cache 块要：</p>
+    <ul>
+      <li>装下 N 个 token 的 K + V： <code>N × 2 × n_kv_head × d_head × 2 (fp16)</code> 字节</li>
+      <li>典型 Llama-3 8B: n_kv_head=8, d_head=128 → 每 token 4 KiB</li>
+      <li>N = 16 token → 64 KiB / 块 (32 个块 = 2 MiB, 正好填满一个 VMM 最小分配)</li>
+    </ul>
+
+    <table>
+      <tr><th>block_size</th><th>每块字节 (Llama-3 8B)</th><th>显存碎片 (per request)</th><th>kernel indirection 开销</th></tr>
+      <tr><td>1</td><td>4 KiB</td><td>~0</td><td>极高</td></tr>
+      <tr><td>16 (vLLM 默认)</td><td>64 KiB</td><td>≤63 KiB</td><td>低</td></tr>
+      <tr><td>256</td><td>1 MiB</td><td>≤1 MiB</td><td>极低</td></tr>
+      <tr><td>2048</td><td>8 MiB</td><td>短请求可能浪费接近整块</td><td>—</td></tr>
+    </table>
+
+    <div class="callout tip">
+      <strong>为什么不用更细 (8 / 4 token)：</strong>
+      <ul>
+        <li>PG §4.16.1.2 多次强调 <strong>"allocation must be aligned to granularity"</strong>。VMM 强制 2 MiB 对齐，block 太小 → 一次 alloc 多块，<code>block_table</code> 索引变长、cache 不友好。</li>
+        <li>attention kernel 内层每读一个 KV 都做 <code>block_id = block_table[t / B]</code>，B 太小 → 每次 iter 都查表，把 register 都吃光。</li>
+      </ul>
+      vLLM 常见 block size 是 16 token；FlashInfer 等库允许调到 32/64 用于长 context 场景。最佳值取决于页表 indirection、内部碎片、L2 命中和 batch 长度分布。
+    </div>
+
+    <pre class="mermaid">
+    graph TB
+        VMM["cuMemCreate<br/>granularity = 2 MiB"]
+        VMM --> Pool["KV pool:<br/>N 个 2 MiB 物理块"]
+        Pool --> Map["block_table[req][t/16]<br/>→ 物理 block id"]
+        Map --> Attn["attention kernel:<br/>indirection load K, V"]
+        style VMM fill:#f3f1e8,stroke:#a86420
+        style Attn fill:#f3f1e8,stroke:#2f5d3a
+    </pre>
+
+    <p>下一章 §12.9.4 给出 attention kernel 怎么消费 <code>block_table</code>。</p>
+
+
+    <h3>MHA vs MQA vs GQA 的 kernel 代码差异（v13.1 API 完整版）</h3>
+
+    <p>11.8.1 给了一行伪代码，看着像三种变体要写三个 kernel；事实上生产 attention 库（FlashInfer / vLLM / FA v3）一份代码搞定，只在 <strong>K/V 加载</strong> 那一步换 indexing：</p>
+
+    <pre><code class="language-cpp">template &lt;int N_Q_HEAD, int N_KV_HEAD, int D&gt;
+    __global__ void unified_attention_kernel(
+        const __half* Q,          // (T, N_Q_HEAD, D)
+        const __half* K,          // (T, N_KV_HEAD, D)  注意 N_KV_HEAD 维变
+        const __half* V,          // (T, N_KV_HEAD, D)
+        __half* O,
+        int T, float scale)
+    {
+        static_assert(N_Q_HEAD % N_KV_HEAD == 0, "group_size must divide");
+        constexpr int GROUP_SIZE = N_Q_HEAD / N_KV_HEAD;
+
+        int h_q  = blockIdx.x;                        // 0..N_Q_HEAD-1
+        int h_kv = h_q / GROUP_SIZE;                  // ★ 唯一区别 ★
+
+        // ---- 1) load Q, K, V tile, swizzle 128B ----
+        // Q: 永远用 h_q
+        // K/V: 用 h_kv (MHA 时 h_kv == h_q, MQA 时 h_kv = 0, GQA 时 h_q/GROUP_SIZE)
+
+        /* ... 后面 online softmax + GEMM 跟 single-head 完全一样 ... */
+    }
+
+    // 启动配置:
+    // MHA: N_Q_HEAD = N_KV_HEAD = 32   → GROUP_SIZE = 1
+    // MQA: N_Q_HEAD = 32, N_KV_HEAD = 1 → GROUP_SIZE = 32
+    // GQA: N_Q_HEAD = 32, N_KV_HEAD = 8 → GROUP_SIZE = 4
+    </code></pre>
+
+    <table>
+      <tr><th>变体</th><th>K/V HBM 读取量 (per Q tile)</th><th>多 Q tile 间 K/V 复用</th><th>decode 观测重点</th></tr>
+      <tr><td>MHA (group=1)</td><td>1×</td><td>无 (每 head 独立)</td><td>baseline</td></tr>
+      <tr><td>GQA (group=4)</td><td>1/4×</td><td>同组 4 个 Q 复用</td><td>DRAM bytes/token 是否下降，L2 hit 是否上升</td></tr>
+      <tr><td>MQA (group=32)</td><td>1/32×</td><td>所有 Q 共享</td><td>KV 读字节下降，但质量和模型结构约束更强</td></tr>
+    </table>
+
+    <div class="callout tip">
+      <strong>为什么生产倾向 GQA 而非 MQA：</strong>
+      MQA 的 KV head=1 会显著压缩表示能力；GQA 在减少 KV cache 和保持质量之间更稳。
+      Llama 3 / Mistral / Qwen 等现代模型大量采用 GQA。具体 group size 是模型训练时确定的，推理侧不能随意改。
+    </div>
+
+    <p>kernel 层面统一写法的隐藏好处：用 PG §4.11 的 <strong>TMA descriptor 共享</strong>（一个 <code>CUtensorMap</code> 描述整个 K tensor），<code>h_kv</code> 仅参与 box_dim 起始坐标计算，硬件 cache 命中率不变——这就是为什么 FlashInfer 11.9.6 提到的"backend 自动 dispatch"可以做到 zero overhead。</p>
+
+    <h2 id="next" data-section="next">下一章导览</h2>
+    <p>第 12 章避免物化完整 attention score 矩阵，用 online softmax 与 tile 复用降低 HBM 流量。</p>
 
     <nav class="chapter-nav">
       <a class="prev" href="../ch10-softmax/index.html"><span class="label">上一章</span>← 10 · Softmax</a>

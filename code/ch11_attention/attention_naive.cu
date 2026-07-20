@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 用 QK、softmax、PV 三阶段实现 causal attention
+ * 参数: T=17, D=31（源码内）
+ * 预期输出: naive attention CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch11-attention/index.html#naive
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // attention_naive.cu — straightforward 3-pass single-head attention.
 //
@@ -83,8 +90,8 @@ __global__ void pv_kernel(const float* P, const float* V, float* O, int T, int D
 }
 
 int main(int argc, char** argv) {
-    int T = arg_int(argc, argv, "T", 256);
-    int D = arg_int(argc, argv, "D", 64);
+    int T = arg_int(argc, argv, "T", 17);
+    int D = arg_int(argc, argv, "D", 31);
     bool causal = true;
     auto hQ = make_random(T * D, 1);
     auto hK = make_random(T * D, 2);
@@ -101,9 +108,12 @@ int main(int argc, char** argv) {
 
     GpuTimer t; t.start();
     qkt_scale<<<grid_s, block_s>>>(dQ.ptr, dK.ptr, dS.ptr, T, D, scale, causal);
+    KERNEL_CHECK();
     softmax_rows<256><<<T, 256>>>(dS.ptr, T, T);
+    KERNEL_CHECK();
     pv_kernel<<<grid_o, block_o>>>(dS.ptr, dV.ptr, dO.ptr, T, D);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK();
+    t.stop();
 
     dO.copy_to_host(hO.data());
     cpu_ref::attention(hQ.data(), hK.data(), hV.data(), href.data(), T, D, causal);

@@ -15,15 +15,15 @@
       <ol start="5"><li><a href="../ch05-memory/index.html">内存层级</a></li><li><a href="../ch06-tile/index.html" class="current">Shared Memory & Tile</a></li><li><a href="../ch07-reduce/index.html">Reduction & Scan</a></li><li><a href="../ch08-async/index.html">性能分析与异步</a></li></ol>
       <div class="stage">C · LLM</div>
       <ol start="9"><li><a href="../ch09-gemm/index.html">GEMM 深入</a></li><li><a href="../ch10-softmax/index.html">Softmax & Norm</a></li><li><a href="../ch11-attention/index.html">Attention 入门</a></li><li><a href="../ch12-flashattn/index.html">FlashAttention</a></li><li><a href="../ch13-llm-parts/index.html">LLM 必备零件</a></li><li><a href="../ch14-mini-llm/index.html">Capstone Mini-LLM</a></li></ol>
-      <div class="stage">附录</div><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
+      <div class="stage">D · 推理引擎基础</div><ol start="15"><li><a href="../ch15-profiling/index.html">GPU Profiling 实战</a></li></ol><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
     </nav>
   </aside>
 
   <main>
     <h1>第 6 章 · Shared Memory & Tile</h1>
-    <div class="chapter-meta"><span>⏱️ 75 分钟</span><span>🎯 GFLOPS 提升 5–10×</span><span>📂 code/ch06_tile/</span><span>🔥 关键瓶颈章</span></div>
+    <div class="chapter-meta"><span>⏱️ 75 分钟</span><span>🎯 用复用提高 achieved GFLOPS</span><span>📂 code/ch06_tile/</span><span>🔥 关键瓶颈章</span></div>
 
-    <h2>学习目标</h2>
+    <h2 id="goals" data-section="goals">学习目标</h2>
     <ul>
       <li>理解为什么 naive matmul 是 memory-bound（算术强度 0.25 FLOP/B）</li>
       <li>用 shared memory tile 把<strong>全局读次数</strong>降一个量级</li>
@@ -31,7 +31,11 @@
       <li>知道下一步（寄存器 tile、double buffer）的方向</li>
     </ul>
 
-    <h2 id="naive">6.1 Naive Matmul 为什么慢？</h2>
+    <h2 id="prerequisites" data-section="prerequisites">前置知识</h2>
+    <p>已完成 Ch05，能分析合并访问、shared-memory bank 和 global-memory 流量。</p>
+
+    <h2 id="concepts" data-section="concepts">核心概念</h2>
+    <h3 id="naive">6.1 Naive Matmul 为什么慢？</h3>
     <p>源码：<a href="../../code/ch06_tile/matmul_naive.cu">matmul_naive.cu</a>。每个 output cell 由一个 thread 跑一个 K 长度的内积：</p>
 <pre><code class="language-cpp">__global__ void matmul_naive(const float* A, const float* B, float* C,
                              int M, int N, int K) {
@@ -49,9 +53,10 @@
       <li>HBM 带宽 1.5 TB/s → 0.25 × 1500 = <strong>375 GFLOPS 上限</strong>（受内存限制）</li>
       <li>FP32 算力 19.5 TFLOPS → 想用满还要 52× 的算术强度</li>
     </ul>
-    <p>所以 naive 实际只能跑出 ~300 GFLOPS（占算力 1.5%）。优化的全部目标：<strong>把数据读进 shared memory 一次、多次复用</strong>。</p>
+    <p>所以 naive kernel 往往先撞到内存 roofline，而不是峰值算力。优化的核心目标是：<strong>把数据读进 shared memory 一次、多次复用</strong>，再在目标 GPU 上测量 achieved throughput。</p>
 
-    <h2 id="tiled">6.2 Tiled MatMul — shared memory 复用</h2>
+    <h2 id="code" data-section="code">关键代码</h2>
+    <h3 id="tiled">6.2 Tiled MatMul — shared memory 复用</h3>
     <p>把 C 切成 32×32 的 tile，每个 block 算一个 tile。K 维度也切：</p>
 
 <pre class="mermaid">
@@ -94,11 +99,16 @@ __global__ void matmul_tiled(const float* A, const float* B, float* C,
 
     <p><strong>关键收益</strong>：每个 A、B 元素被 32 个线程读，但只从 global memory 读 1 次。算术强度从 0.25 提升到 8（提高 32×），roofline 上限拉到 12 TFLOPS。</p>
 
-    <h2 id="bench">6.3 继续往上爬：四个进阶方案</h2>
+    <h2 id="output" data-section="output">运行结果</h2>
+    <p>先对所有矩阵形状执行 CPU/GPU 对拍，再把计时结果写入同一硬件、同一精度的实验记录。</p>
 
-    <p>6.2 的 32×32 tile 把 GFLOPS 从 330 推到 ~1800（T4 上），但<strong>离硬件极限 ~7200 还差 4×</strong>。
+    <h2 id="performance" data-section="performance">性能数据</h2>
+    <div class="callout warn"><strong>⚠️ 需 GPU 验证：</strong>统一性能表暂记为 <code>TODO(on GPU)</code>，不得以跨设备数字替代实测。</div>
+    <h3 id="bench">6.3 继续往上爬：四个进阶方案</h3>
+
+    <p>6.2 的 32×32 tile 通过 shared-memory 复用提高算术强度，但距离具体 GPU 上的最佳实现还有多级优化空间。
        继续优化有四条路，本节做<strong>概念预览</strong>，第 9 章会给完整代码与 Nsight 分析。
-       理解这四条路的思路，6.3 末尾的性能对照表才看得懂。</p>
+       理解这四条路的思路，6.3 末尾的结果对照表才看得懂。</p>
 
     <h3 id="reg-tile-preview">6.3.1 寄存器 tile：每 thread 算 4×4 或 8×8 个 cell</h3>
 
@@ -193,7 +203,7 @@ cublasSgemm(h, CUBLAS_OP_N, CUBLAS_OP_N, N, M, K,
     <p>第 9 章会手写 WMMA API 让你看到 Tensor Core 的 "魔法" 是怎么发生的——其实就是 16×16 的 fragment + <code>mma.sync</code> 指令。
        后面 LLM 推理章节（11/12/14）所有 GEMM 都默认走 TC 路径。</p>
 
-    <h3 id="cutlass-preview">6.3.4 终极：CUTLASS / 手写 WMMA（剧透到 90% 以上 peak）</h3>
+    <h3 id="cutlass-preview">6.3.4 终极：CUTLASS / 手写 WMMA（建立可测 baseline）</h3>
 
     <p>cuBLAS 是闭源黑盒。<strong>CUTLASS</strong>（NVIDIA 开源的 C++ 模板库）把上面这些技巧都暴露成 type traits，让你能：</p>
     <ul>
@@ -202,24 +212,24 @@ cublasSgemm(h, CUBLAS_OP_N, CUBLAS_OP_N, N, M, K,
       <li>插入自定义 epilogue（GEMM 后接 bias add / activation 融合）</li>
     </ul>
 
-    <p>FlashAttention v2、TensorRT-LLM、xformers 几乎都用 CUTLASS 写。代码量比手写 nvcc 多一些，但能拿到 90%+ peak。</p>
+    <p>CUTLASS 是许多 NVIDIA GPU kernels 的重要构件。模板代码量、可维护性与性能取决于具体集成；用 CUTLASS profiler 和同 shape 的 cuBLAS baseline 比较。</p>
 
     <h3 id="bench-table">6.3.5 把上面五条路放一起看（1024³ MatMul · T4）</h3>
 
     <table>
       <tr><th>实现</th><th>精度</th><th>时间</th><th>GFLOPS</th><th>vs naive</th><th>对应章节</th></tr>
-      <tr><td>naive (Ch6.1)</td><td>fp32</td><td>~6.5 ms</td><td>~330</td><td>1×</td><td>本章</td></tr>
-      <tr><td>tiled 32×32 (Ch6.2)</td><td>fp32</td><td>~1.2 ms</td><td>~1800</td><td>5.4×</td><td>本章</td></tr>
-      <tr><td>2D register tile (6.3.1)</td><td>fp32</td><td>~0.55 ms</td><td>~3900</td><td>11.8×</td><td>练习 / Ch9</td></tr>
-      <tr><td>cuBLAS Sgemm (6.3.2)</td><td>fp32</td><td>~0.30 ms</td><td>~7200</td><td>22×</td><td>Ch9 对比</td></tr>
-      <tr><td>cuBLAS GemmEx + TC (6.3.3)</td><td>fp16</td><td>~0.08 ms</td><td>~27000</td><td>82×</td><td>Ch9 详讲</td></tr>
-      <tr><td>CUTLASS 手调 + TC (6.3.4)</td><td>fp16</td><td>~0.07 ms</td><td>~30000</td><td>90×</td><td>Ch9 剧透</td></tr>
+      <tr><td>naive (Ch6.1)</td><td>fp32</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>baseline</td><td>本章</td></tr>
+      <tr><td>tiled 32×32 (Ch6.2)</td><td>fp32</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>本章</td></tr>
+      <tr><td>2D register tile (6.3.1)</td><td>fp32</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>练习 / Ch9</td></tr>
+      <tr><td>cuBLAS Sgemm (6.3.2)</td><td>fp32</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>Ch9 对比</td></tr>
+      <tr><td>cuBLAS GemmEx + TC (6.3.3)</td><td>fp16</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>Ch9 详讲</td></tr>
+      <tr><td>CUTLASS 手调 + TC (6.3.4)</td><td>fp16</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>Ch9 剧透</td></tr>
     </table>
 
     <div class="callout">
-      <strong>读懂这张表的关键</strong>：前两行（naive → tiled）的 5× 提升来自<strong>shared memory 复用</strong>；
-      tiled → register tile 的 2× 来自<strong>寄存器复用</strong>；register tile → cuBLAS 的 ~2× 来自<strong>软流水 + autotune</strong>；
-      cuBLAS sgemm → fp16+TC 的 ~4× 来自<strong>硬件单元换挡</strong>（CUDA core → Tensor Core）。
+      <strong>读懂这张表的关键</strong>：naive → tiled 主要观察<strong>shared memory 复用</strong>；
+      tiled → register tile 主要观察<strong>寄存器复用</strong>；register tile → cuBLAS 还包含<strong>软流水 + autotune</strong>；
+      cuBLAS sgemm → fp16+TC 则切换到 Tensor Core。
       每一步都对应一种独立的优化思路，可以拆开学也可以叠加用。
     </div>
 
@@ -236,9 +246,9 @@ cublasSgemm(h, CUBLAS_OP_N, CUBLAS_OP_N, N, M, K,
     <p>对照实验：<a href="../../code/ch06_tile/transpose.cu">transpose.cu</a></p>
     <table>
       <tr><th>kernel</th><th>shared 布局</th><th>带宽 (T4)</th></tr>
-      <tr><td>naive (写 strided)</td><td>无 shared</td><td>~40 GB/s</td></tr>
-      <tr><td>shared, [32][32]</td><td>32-way bank conflict on read</td><td>~120 GB/s</td></tr>
-      <tr><td>shared, [32][33]</td><td>+1 padding 消除冲突</td><td>~210 GB/s</td></tr>
+      <tr><td>naive (写 strided)</td><td>无 shared</td><td>TODO(on GPU)</td></tr>
+      <tr><td>shared, [32][32]</td><td>32-way bank conflict on read</td><td>TODO(on GPU)</td></tr>
+      <tr><td>shared, [32][33]</td><td>+1 padding 消除冲突</td><td>TODO(on GPU)</td></tr>
     </table>
 
     <h3>消除方法 1：+1 padding（教学版，够用但浪费 ~3% shared）</h3>
@@ -260,7 +270,7 @@ auto swizzle_idx = [](int row, int col) {
 };
 tile[swizzle_idx(ty, tx)] = global_A[...];</code></pre>
 
-    <p>空间利用 100%、Tensor Core 对齐保留、按列按行都不冲突。代价是写代码烧脑——所以一般用 CUTLASS 模板自动生成。<strong>FlashAttention、TensorRT-LLM 几乎全用 swizzle 而不是 padding</strong>。</p>
+    <p>swizzle 可避免 padding 空间，同时保留 Tensor Core 对齐，并为行列访问设计无冲突映射。代价是布局更复杂，所以通常用 CUTLASS 模板生成并通过 bank-conflict metric 验证。</p>
 
     <h3>读写两侧都要看</h3>
     <p>Bank conflict 不只在 load 时发生，store（写 shared）也会。常见坑：转置类 kernel 写入是 coalesced，读出按列就 32-way conflict——这是 6.4 的 transpose 例子。<strong>写一次读一次的对称性</strong>是 shared 布局设计的灵魂。</p>
@@ -268,13 +278,14 @@ tile[swizzle_idx(ty, tx)] = global_A[...];</code></pre>
     <h2 id="industry">6.5 工业实战：教程到生产之间的 8 个套路</h2>
 
     <div class="callout">
-      <strong>到这里你能写出 5-10× naive 的 tiled matmul，但离 cuBLAS 还有 4-10×。</strong>
-      本节是 8 个工业部署常用套路。每条都对应一个真实"为什么我的 kernel 还不够快"——按收益排序，前 3 条最值钱。
+      <strong>到这里你已完成从 naive 到 tiled matmul 的结构性优化。</strong>
+      与 cuBLAS 的差距由 shape、dtype、tile 和 GPU 决定。本节列出常用优化套路，并要求逐项测量而不是预设排序。
     </div>
 
     <h3 id="vec-load">6.5.1 向量化加载（float4 / half2）— 最低投入回报最高</h3>
 
-    <p>默认的 <code>As[i][j] = A[...]</code> 编译成 <strong>LDG.32</strong>，一次搬 4 字节。GPU 内存子系统其实最少处理 16 字节事务（一个 sector），所以 32 lane 各发 1 条 LDG.32 → 32 条指令 + 同样的 32 个事务，浪费 75% 的指令吞吐。</p>
+    <p>标量 <code>As[i][j] = A[...]</code> 与 vectorized load 会产生不同的 load 指令和 transaction 组合。
+      对齐、数据类型、lane 地址与 cache line 决定实际合并结果；用 SASS 和 requested/actual bytes 验证。</p>
 
 <pre><code class="language-cpp">// ❌ 慢：每 thread 一个 float
 for (int i = tid; i &lt; BM*BK; i += blockDim.x*blockDim.y)
@@ -288,7 +299,8 @@ for (int i = tid; i &lt; (BM*BK)/4; i += blockDim.x*blockDim.y)
 
     <p>要求：地址必须自然对齐 16 字节；tile 尺寸的最低维（通常是 BK）是 4 的倍数。fp16 时用 <code>__half2</code> 或 <code>uint4</code>（一次搬 8 个 fp16）。</p>
 
-    <p><strong>实测加速</strong>：单这一项通常给 tiled matmul 加 20–40%，且不破坏正确性，是最容易做的优化。生产 GEMM kernel <strong>100% 都向量化</strong>。</p>
+    <p data-evidence="exercise"><strong>练习：</strong>固定 GPU、CUDA、shape、dtype 与 warmup，比较标量和 vectorized load 的
+      指令数、global-load efficiency 与 kernel 时间；先 allclose，再判断差异是否超过计时噪声。</p>
 
     <h3 id="cp-async">6.5.2 软流水 + <code>cp.async</code>（sm_80+）— 把 HBM 延迟藏起来</h3>
 
@@ -327,7 +339,8 @@ __syncthreads();</code></pre>
 总时间从 12 缩到 8 单位 (节省 33%) — 长流水越长收益越大
 </code></pre>
 
-    <p>CUTLASS 5+ 用<strong>多阶段流水</strong>（一次性 prefetch 3-5 个 tile），把 HBM 延迟彻底藏没。这就是 cuBLAS 比"register tile"再快 2× 的核心。Ch9 会详细写代码。</p>
+    <p>CUTLASS 的多阶段流水会预取多个 tile，以重叠内存访问与 MMA；stage count 受 shared memory、
+      register、tile shape 和 occupancy 限制。Ch9 用 profiler 比较不同配置。</p>
 
     <h3 id="big-shared">6.5.3 解锁 48 KB+ shared memory</h3>
 
@@ -375,7 +388,7 @@ for (int j = 0; j &lt; TN; ++j) {
     C[(row0 + i) * N + col0 + j] = v;       // 一次性写出
 }</code></pre>
 
-    <p>典型收益：对 memory-bound 的小算子（如 LLM decode 阶段的 MLP）可以<strong>直接翻倍</strong>。CUTLASS 把 epilogue 设计成可拼接的模板（<code>cutlass::epilogue::collective</code>），TensorRT-LLM 几乎所有 GEMM 都自定义 epilogue。</p>
+    <p>对 memory-bound 的小算子，融合 epilogue 可能减少中间张量读写；收益取决于 shape、dtype 与后续操作。CUTLASS 把 epilogue 设计成可拼接的模板（<code>cutlass::epilogue::collective</code>），应与未融合路径做正确性和 profile 对照。</p>
 
     <h3 id="gemv">6.5.5 GEMV (M=1)：LLM decode 完全不能用 tile</h3>
 
@@ -388,7 +401,7 @@ output              : (1, 4D)</code></pre>
     <ul>
       <li>开一个 32×32 tile，31 行是空的 → 利用率 1/32</li>
       <li>瓶颈是<strong>权重的 HBM 读带宽</strong>，不是算力（Tensor Core 完全用不上）</li>
-      <li>典型 7B 模型 decode：单步 HBM 读 ~13 GB，A100 带宽 1.5 TB/s → 理论 ~10 ms / token</li>
+      <li>7B 模型 decode：先按权重/KV dtype 计算单步读取字节，再除以目标 GPU 的可达带宽，最后用实测校正 roofline 估算</li>
     </ul>
 
     <p>工业方案是<strong>专用 GEMV kernel</strong>：</p>
@@ -420,7 +433,7 @@ output              : (1, 4D)</code></pre>
 
     <h3 id="persistent">6.5.7 持久化 kernel — 杀掉 launch overhead</h3>
 
-    <p>每次 kernel 启动消耗 ~5-10 μs（CPU→GPU 命令传递 + scheduler 分发）。<strong>LLM 单步 decode 触发几十次 kernel</strong>，加起来比计算本身还慢。</p>
+    <p>kernel 启动包含 CPU→GPU 命令传递与 scheduler 分发；当单步 decode 触发许多短 kernel 时，launch gap 可能成为端到端瓶颈，应由 Nsight Systems 实测。</p>
 
     <p>持久化 kernel：让 block 长期驻留 SM，从 host 准备的 work queue 拉任务循环处理，整个 decoding loop 只发一次 launch：</p>
 
@@ -432,7 +445,8 @@ output              : (1, 4D)</code></pre>
     }
 }</code></pre>
 
-    <p>vLLM 的 PagedAttention、TensorRT-LLM 的 fused-mha 都是 persistent 风格。配合 <strong>CUDA Graph</strong>（见 Ch8）把整步 launch 序列降到 1 次，整体可省 30-50% 端到端延迟。</p>
+    <p>推理引擎会组合 persistent-style kernels 与 <strong>CUDA Graph</strong>（见 Ch8）来减少 host launch
+      gaps。端到端收益取决于 batch、graph bucket、CPU scheduler 和 kernel 时长，应从 timeline 测量。</p>
 
     <h3 id="tma">6.5.8 Hopper TMA — 硬件级 tile 加载</h3>
 
@@ -473,45 +487,43 @@ cuda::ptx::cp_async_bulk_tensor_2d(&amp;As[0][0], tma_descriptor, {row0, col0});
 
     <h2 id="case">6.7 实战案例：一次 fused QKV GEMM 的调优历程</h2>
 
-    <p>这是真实工业一个 LLM 部署项目的 GEMM 优化日志，目标 A100，<strong>fused QKV projection</strong>：M=2048 (batch×seq), N=2304 (3×hidden), K=768 (hidden)。基线是直接照着 Ch6.2 写的 32×32 tile。</p>
+    <p>下面是待采集的 GEMM 优化记录模板，目标 workload 为 <strong>fused QKV projection</strong>：
+      M=2048、N=2304、K=768。仓库没有对应 GPU artifact，因此不填入数字；在目标 GPU 上用相同输入和
+      correctness gate 逐步采集到 <code>benchmarks/reports/ch06/&lt;gpu&gt;-&lt;date&gt;.md</code>。</p>
 
     <table>
-      <tr><th>#</th><th>改动</th><th>时间 (ms)</th><th>TFLOPS</th><th>% A100 peak</th><th>本教程对应</th></tr>
-      <tr><td>0</td><td>基线: 32×32×32 tile, fp32</td><td>5.20</td><td>1.4</td><td>0.5%</td><td>Ch6.2</td></tr>
-      <tr><td>①</td><td>register tile BM=BN=128, TM=TN=8</td><td>1.18</td><td>6.1</td><td>31%</td><td>Ch6.3.1 / Ch9</td></tr>
-      <tr><td>②</td><td>vectorized load (float4)</td><td>0.92</td><td>7.8</td><td>40%</td><td>Ch6.5.1</td></tr>
-      <tr><td>③</td><td>切 fp16 + WMMA Tensor Core</td><td>0.21</td><td>34</td><td>11% (of 312 TF)</td><td>Ch6.5.3 / Ch9</td></tr>
-      <tr><td>④</td><td>cp.async + double buffer</td><td>0.13</td><td>56</td><td>18%</td><td>Ch6.5.2</td></tr>
-      <tr><td>⑤</td><td>XOR swizzle 替换 padding</td><td>0.10</td><td>72</td><td>23%</td><td>Ch6.4 (新增)</td></tr>
-      <tr><td>⑥</td><td>epilogue 融合 bias add</td><td>0.08</td><td>91</td><td>29%</td><td>Ch6.5.4</td></tr>
-      <tr><td>⑦</td><td>Stream-K（K=768 不算长，提升有限）</td><td>0.077</td><td>95</td><td>30%</td><td>Ch6.5.6</td></tr>
-      <tr><td>—</td><td>cuBLAS GemmEx fp16+TC baseline</td><td>0.072</td><td>102</td><td>33%</td><td>—</td></tr>
+      <tr><th>#</th><th>改动</th><th>时间</th><th>TFLOPS</th><th>peak 口径</th><th>本教程对应</th></tr>
+      <tr><td>0</td><td>baseline tile</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>注明 dtype 与 dense/sparse</td><td>Ch6.2</td></tr>
+      <tr><td>①</td><td>register tile</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>同上</td><td>Ch6.3.1 / Ch9</td></tr>
+      <tr><td>②</td><td>vectorized load</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>同上</td><td>Ch6.5.1</td></tr>
+      <tr><td>③</td><td>WMMA Tensor Core</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>同上</td><td>Ch9</td></tr>
+      <tr><td>④</td><td>async copy + double buffer</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>同上</td><td>Ch6.5.2</td></tr>
+      <tr><td>—</td><td>cuBLAS baseline</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>同上</td><td>Ch9</td></tr>
     </table>
 
     <p>分析：</p>
     <ul>
-      <li><strong>70× 加速</strong>来自 7 个独立步骤的叠加，每步 1.2-5×</li>
-      <li>前 4 步占总收益的 ~93%——这是本教程 Ch6→Ch9 能带你走到的范围</li>
-      <li>步骤 ③（Tensor Core）单步 4×：硬件换挡的收益总是最大的</li>
-      <li>步骤 ⑥（epilogue 融合）是 LLM 推理的"专属红利"——对纯 GEMM 收益小，对接 bias + activation 的算子收益大</li>
-      <li>调到最后离 cuBLAS 仍差 ~7%：CUTLASS autotune 和 SASS 级微调能补齐，但已经是 staff 工程师两周以上工作量</li>
+      <li>每一步先 allclose，再单独记录变化，避免把多个改动合成一个无法归因的数字。</li>
+      <li>同时记录编译参数、GPU、CUDA、clock/power 状态、warmup/repeat 与 shape。</li>
+      <li>Tensor Core、vectorized load、async copy 与 epilogue fusion 的收益会随 workload 改变。</li>
+      <li>最终同时报告与 cuBLAS baseline 的正确性、时间和差距，不预设可达到的比例。</li>
     </ul>
 
     <div class="callout">
-      <strong>给读者的现实期望</strong>：本教程的目标是让你完成步骤 ①-④，达到 cuBLAS 50-60% 的性能水平。
-      ⑤-⑦ 属于 production 团队的领域，了解原理即可；要么直接调 CUTLASS/cuBLAS，要么读 CUTLASS 源码学。
+      <strong>给读者的现实期望</strong>：本教程的目标是完成 register tile、vectorized load、Tensor Core
+      与 async-copy 的正确实现，并学会用 cuBLAS/CUTLASS 建立对照；不承诺固定峰值比例。
     </div>
 
-    <h2>6.8 自检</h2>
+    <h2 id="checklist" data-section="checklist">自检清单</h2>
     <details><summary>Q1: 为什么 tile 大小不直接开到 128×128？</summary><p>shared memory 受限。32×32 fp32 = 4 KB/tile, 两块 8 KB；128×128 fp32 = 64 KB/tile，两块 128 KB——超过 SM 上限 (A100 192 KB) 后 occupancy 急降。fp16 + Tensor Core 时数据占一半，可以放更大 tile。也别忘了 <code>cudaFuncSetAttribute</code>。</p></details>
     <details><summary>Q2: <code>#pragma unroll</code> 不写会怎样？</summary><p>编译器自己决定。BK=32 这种小循环通常会自动展开，但对 BK=数百 的循环可能保守。展开能让寄存器内积累更紧凑，避免依赖链。</p></details>
     <details><summary>Q3: 为什么需要两次 <code>__syncthreads()</code>？</summary><p>第一次：保证 As/Bs 都装满后才开始算（生产者→消费者）。第二次：保证全 block 都算完后才覆盖 As/Bs（消费者→生产者）。少任一个都会 race，且常常表现为"大部分输出对，个别 cell 错"，调试地狱。</p></details>
     <details><summary>Q4: float4 vec load 有什么前提？</summary><p>① 起始地址 16 字节对齐（malloc 出来的指针自然满足，但 <code>+offset</code> 后必须 offset 也是 4 的倍数）；② 拷贝长度是 4 的倍数；③ tile 的最低维（BK 或 BN）是 4 的倍数。不满足任一个，nvcc 会回退到逐 float load，悄悄丢性能。</p></details>
     <details><summary>Q5: 我看到 Nsight 报 "Stack Frame Spill" 是什么？</summary><p>寄存器溢出。编译器为某 kernel 分配的寄存器超过硬件上限（A100 thread 最多 255 reg），多余的本地变量被放到 local memory（其实是 global memory 的私有分区，奇慢）。常见于 TM×TN 过大或循环展开过头。解法：减小 per-thread tile、加 <code>-maxrregcount=N</code>、或用 <code>__launch_bounds__</code>。</p></details>
     <details><summary>Q6: 我的 kernel 在 size=1024 时跑得很好，size=1023 就崩，为什么？</summary><p>tile 边界没处理好。1024 = 32×32 整除，1023 不整除——最后一个 tile 越界。修复：load 时加 <code>if (gr&lt;M &amp;&amp; gc&lt;K)</code> 写 0，write 时加 <code>if (row&lt;M &amp;&amp; col&lt;N)</code> 跳过。生产代码用 CUTLASS 的 "predicated tile iterator" 自动处理。</p></details>
-    <details><summary>Q7: 我把 BM 从 32 改成 64，性能反而降了，为什么？</summary><p>三种可能：① shared 占用翻倍，SM 上驻留 block 数减半，occupancy 降；② 寄存器用量增加触发 spill；③ block 内 thread 不够多导致 warp 不满。Nsight 的 "Theoretical Occupancy" vs "Achieved Occupancy" 能帮你定位。</p></details>
+    <details><summary>Q7: 我把 BM 从 32 改成 64，性能反而降了，为什么？</summary><p>三种可能：① shared 占用增加，SM 上驻留 block 数减少；② 寄存器用量增加触发 spill；③ block 内 thread 不够多导致 warp 不满。Nsight 的 "Theoretical Occupancy" vs "Achieved Occupancy" 能帮你定位。</p></details>
 
-    <h2>6.9 练习</h2>
+    <h2 id="exercises" data-section="exercises">练习题</h2>
     <ol>
       <li><a href="../../code/ch06_tile/exercises/01_2d_block_tile_starter.cu">01_2d_block_tile_starter.cu</a>：实现"每 thread 算 4×4 个 cell"的版本，目标 GFLOPS 提升到 tiled 版的 2×。</li>
       <li>给 <code>matmul_tiled</code> 加 <code>__shared__ float As[BM][BK+1]</code> 看 bank conflict 减少情况（用 Nsight Compute 看 <code>l1tex__data_bank_conflicts_pipe_lsu_mem_shared</code>）。</li>
@@ -565,7 +577,8 @@ cuda::ptx::cp_async_bulk_tensor_2d(&amp;As[0][0], tma_descriptor, {row0, col0});
     }
 }</code></pre>
 
-    <p><strong>效果</strong>：FA v3 在 H100 上跑到 740 TFLOPS（fp16）/ 1.2 PF（fp8），<strong>占算力 peak 的 75%</strong>，比 FA v2 的 35% 翻倍。</p>
+    <p>FA v3 的论文结果属于论文指定的 H100、dtype、shape 与软件栈；本章只借其 producer/consumer
+      结构解释 WGMMA/TMA pipeline，不把论文数字当作本仓库测量。</p>
 
     <h3>6.10.2 WGMMA — Hopper 的 warp-group MMA</h3>
 
@@ -619,7 +632,8 @@ __global__ void tk_attn(...) {
     store(O_global, o);
 }</code></pre>
 
-    <p>性能：跟手写 CUTLASS attention 差距 &lt; 10%。但代码量是后者的 1/10。<strong>2025 后</strong>大量新 attention 变体（线性、稀疏、混合）先用 TK 原型化。</p>
+    <p>ThunderKittens 可用较紧凑的抽象表达 attention 原型；与 CUTLASS 的性能和代码量比较必须固定
+      feature set、shape、dtype、编译参数与 correctness gate。</p>
 
     <h3>6.10.4 Blackwell TMEM GEMM — TCGEN05</h3>
 
@@ -633,15 +647,17 @@ tcgen05_mma_async(acc_tmem, A_smem, B_smem);   // acc 在 TMEM (新)
 // ... 其他事 ...
 tcgen05_ld(acc_reg, acc_tmem);           // 用之前才读到 register</code></pre>
 
-    <p>好处：acc_reg 不再占 register file，single thread 寄存器从 ~96 降到 ~64，<strong>occupancy 立即提高 1.5×</strong>。配合 fp4 微缩放 (microscaling) 和 2-CTA cluster MMA，fp4 GEMM 跑到 ~85% peak（B200 上 ~7.7 PF）。</p>
+    <p>TMEM 可让部分 accumulator 不长期占用 register file，但 register、occupancy 与最终吞吐的变化依赖
+      tile 和 compiler allocation。配合 microscaling 与 2-CTA MMA 后仍需在 Blackwell 上 profile：
+      <code>TODO(on GPU)</code>。</p>
 
     <h3>6.10.5 实战推荐路径（2026）</h3>
 
     <table>
       <tr><th>目标硬件</th><th>推荐方式</th><th>预期性能</th></tr>
-      <tr><td>A100 (sm_80)</td><td>本章 + cp.async + register tile</td><td>~50% peak fp16</td></tr>
-      <tr><td>H100 (sm_90)</td><td>warp spec + wgmma + TMA，用 CUTLASS 3 或 ThunderKittens</td><td>~75% peak fp8</td></tr>
-      <tr><td>B200 (sm_100)</td><td>TCGEN05 + TMEM，用 CUTLASS 3.5+ 或 NVIDIA Cute DSL</td><td>~85% peak fp4</td></tr>
+      <tr><td>A100 (sm_80)</td><td>本章 + cp.async + register tile</td><td>TODO(on GPU)</td></tr>
+      <tr><td>H100 (sm_90)</td><td>warp spec + wgmma + TMA，用 CUTLASS 或研究 DSL</td><td>TODO(on GPU)</td></tr>
+      <tr><td>B200 (sm_100)</td><td>TCGEN05 + TMEM；选择 CUTLASS 4.6.1 C++ 或 Python CuTe DSL</td><td>TODO(on GPU)</td></tr>
     </table>
 
     <p><strong>关键洞察</strong>：从 Hopper 开始，<strong>"手写 kernel 接近 cuBLAS"已经几乎不可能</strong>（cuBLAS 也是 CUTLASS 编译出来的）。生产决策：</p>
@@ -653,7 +669,7 @@ tcgen05_ld(acc_reg, acc_tmem);           // 用之前才读到 register</code></
       <li>本章 + Ch9 的手写 → 是<strong>理解原理的途径</strong>，不再是部署路线</li>
     </ul>
 
-    <h2>6.11 常见坑</h2>
+    <h2 id="pitfalls" data-section="pitfalls">常见坑</h2>
     <ul>
       <li>tile 边界处理漏掉 → 在非整数倍 size 上 GG，用 if 兜底或者把 As/Bs 初始化为 0</li>
       <li>少 <code>__syncthreads</code> → 偶发错误，不可复现</li>
@@ -662,9 +678,381 @@ tcgen05_ld(acc_reg, acc_tmem);           // 用之前才读到 register</code></
       <li>vec load 时地址未对齐 → nvcc 静默回退到 scalar load，性能没涨</li>
       <li>per-thread tile 过大 (TM×TN &gt; 64) → reg spill 到 local mem，性能暴跌，Nsight "Stack Frame Spill" 行非 0</li>
       <li>epilogue 里做 <code>fp16 *= scale</code>，scale 是 fp32 → 隐式转换，整 epilogue 跑 fp32 单元，性能减半</li>
-      <li><strong>"我跑得比 cuBLAS 快！"</strong> → 99% 是计时姿势不对（没 warmup、没 sync）或者只测了一个 size。换 5 个不同 size 一比就回归本质</li>
+      <li><strong>“我跑得比 cuBLAS 快！”</strong> → 先排查 warmup、同步、正确性与 shape cherry-pick，并扩展多个代表性 size</li>
       <li>给 grid 开 <code>num_blocks = num_sms</code> 但 kernel 还要 sync 整个 grid → 死锁。grid sync 要用 cooperative launch + cooperative_groups</li>
     </ul>
+
+    <h2 id="official-guide">6.12 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
+        <p class="chapter-meta-sub">Bank 冲突诊断、memcpy_async、TMA、DSMEM、Pipeline</p>
+        <div class="callout research">
+          <strong>本节定位</strong>：把 NVIDIA 官方
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
+        </div>
+
+    <h3>用 Nsight 量化 bank conflict：硬件 32-bank 模型与对照实验</h3>
+
+    <p>讲完 padding 与 swizzle，<strong>怎么知道自己写的版本到底有没有冲突</strong>？必须用 Nsight Compute 的硬件计数器。先复习硬件模型：</p>
+
+    <table>
+      <tr><th>架构</th><th>Bank 数</th><th>Bank 宽度</th><th>同 lane 同 word</th><th>同 bank 不同 word</th></tr>
+      <tr><td>Volta / Turing / Ampere / Hopper</td><td>32</td><td>4 字节（默认）</td><td>广播，0 代价</td><td>n-way 冲突，串行 n 次</td></tr>
+      <tr><td>同上，启用 8-byte 模式</td><td>32</td><td>8 字节（<code>cudaSharedMemBankSizeEightByte</code>）</td><td>广播</td><td>fp64 / int2 时只用一半 bank → 冲突减半</td></tr>
+    </table>
+
+    <p>关键计数器（Nsight Compute UI 里搜索 <code>bank_conflicts</code> 即可）：</p>
+
+    <pre><code class="language-bash">ncu --metrics \
+      l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum,\
+      l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum,\
+      l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum,\
+      l1tex__data_pipe_lsu_wavefronts_mem_shared_op_st.sum \
+      ./my_app</code></pre>
+
+    <p>每条 shared load/store 指令理想是 <strong>1 wavefront</strong>（一周期完成）。如果 conflict 数非零，wavefront 数会等比例放大。判定公式：</p>
+
+    <pre><code>有效冲突 = bank_conflicts.sum / wavefronts.sum
+               ↑ 0  → 完美
+               ↑ 31 → 32-way 冲突（最坏情况）</code></pre>
+
+    <p>在 fp64 / int2 这种 8 字节访问场景，Volta+ 还允许显式切到 8-byte bank 模式，把"两个 32-bit lane 共享同一 bank"的情况合并：</p>
+
+    <pre><code class="language-cpp">// 默认 4-byte bank：fp64 数组按列访问 → 16-way conflict
+    __shared__ double tile_d[16][16];
+
+    // 切到 8-byte bank：相邻 lane 用相邻 8-byte bank，冲突减半
+    cudaDeviceSetSharedMemConfig(cudaSharedMemBankSizeEightByte);</code></pre>
+
+    <div class="callout tip">
+      <strong>方法论</strong>：写完一个 tile kernel 一定要跑 <code>ncu --section MemoryWorkloadAnalysis</code>，
+      看 <em>Shared Bank Conflicts</em> 行。任何非零都是 padding / swizzle 没做对。生产代码会把该指标加入 CI 性能门禁。
+    </div>
+
+
+    <h3>用 <code>cuda::pipeline</code> 写多阶段软流水（标准 C++ API）</h3>
+
+    <p>6.5.2 给的 <code>__pipeline_memcpy_async</code> 是 C 风格底层原语，CUDA 12+ 推荐改用 <code>&lt;cuda/pipeline&gt;</code> 头里的 <code>cuda::pipeline</code> —— 它是 libcu++ 提供的 C++ 抽象，
+    可以在 block / warp / thread 任意 scope 上工作，配合 <code>cuda::memcpy_async</code> 自动管理"几阶段流水"。</p>
+
+    <p>核心数据结构：</p>
+
+    <ul>
+      <li><code>cuda::pipeline_shared_state&lt;scope, N&gt;</code>：一个 N 阶段流水的共享状态，要么 thread-local 要么放 shared memory</li>
+      <li><code>cuda::pipeline</code>：每个线程持有的 pipeline handle</li>
+      <li>用 <code>producer_acquire() / producer_commit()</code> 推送一片；用 <code>consumer_wait() / consumer_release()</code> 取走一片</li>
+    </ul>
+
+    <pre><code class="language-cpp">#include &lt;cuda/pipeline&gt;
+    #include &lt;cooperative_groups.h&gt;
+    namespace cg = cooperative_groups;
+
+    constexpr int N_STAGES = 4;            // 4 阶段：当前算第 0 片时，1/2/3 在路上
+    constexpr int BM = 128, BN = 128, BK = 32;
+
+    __global__ void matmul_pipeline(const float* A, const float* B, float* C,
+                                    int M, int N, int K) {
+        auto block = cg::this_thread_block();
+
+        __shared__ float As[N_STAGES][BM][BK];
+        __shared__ float Bs[N_STAGES][BK][BN];
+
+        // 多阶段共享状态：每阶段占一组 barrier
+        __shared__ cuda::pipeline_shared_state&lt;cuda::thread_scope_block, N_STAGES&gt; pstate;
+        auto pipe = cuda::make_pipeline(block, &amp;pstate);
+
+        int n_iters = K / BK;
+
+        // 1) 预热：先 prefetch 前 N_STAGES-1 片
+        for (int s = 0; s &lt; N_STAGES - 1 &amp;&amp; s &lt; n_iters; ++s) {
+            pipe.producer_acquire();
+            cuda::memcpy_async(block, &amp;As[s][0][0], &amp;A[/* tile (blockIdx.y, s) */],
+                               cuda::aligned_size_t&lt;16&gt;(BM * BK * 4), pipe);
+            cuda::memcpy_async(block, &amp;Bs[s][0][0], &amp;B[/* tile (s, blockIdx.x) */],
+                               cuda::aligned_size_t&lt;16&gt;(BK * BN * 4), pipe);
+            pipe.producer_commit();
+        }
+
+        float acc[8][8] = {0};
+
+        // 2) 稳态：每轮"提交下一片 + 算当前片"完全重叠
+        for (int it = 0; it &lt; n_iters; ++it) {
+            int slot_cur  = it % N_STAGES;
+            int slot_next = (it + N_STAGES - 1) % N_STAGES;
+
+            // 提交未来的一片（it + N-1）
+            int future = it + N_STAGES - 1;
+            if (future &lt; n_iters) {
+                pipe.producer_acquire();
+                cuda::memcpy_async(block, &amp;As[slot_next][0][0], &amp;A[/* (by, future) */],
+                                   cuda::aligned_size_t&lt;16&gt;(BM * BK * 4), pipe);
+                cuda::memcpy_async(block, &amp;Bs[slot_next][0][0], &amp;B[/* (future, bx) */],
+                                   cuda::aligned_size_t&lt;16&gt;(BK * BN * 4), pipe);
+                pipe.producer_commit();
+            }
+
+            // 等当前片到位
+            pipe.consumer_wait();
+            block.sync();
+            // ... 用 As[slot_cur] / Bs[slot_cur] 做内层 mma ...
+            pipe.consumer_release();
+        }
+    }</code></pre>
+
+    <p>对比 <code>__pipeline_memcpy_async</code>：</p>
+
+    <table>
+      <tr><th>特性</th><th><code>__pipeline_memcpy_async</code></th><th><code>cuda::pipeline</code></th></tr>
+      <tr><td>头</td><td><code>cuda_pipeline.h</code></td><td><code>cuda/pipeline</code></td></tr>
+      <tr><td>scope</td><td>thread 隐含</td><td>thread / block / cluster 可选</td></tr>
+      <tr><td>对齐声明</td><td>必须手算</td><td><code>cuda::aligned_size_t&lt;N&gt;</code> 编译期可证</td></tr>
+      <tr><td>partitioned (生产者/消费者分组)</td><td>不支持</td><td>支持 <code>pipeline_role::{producer, consumer}</code></td></tr>
+      <tr><td>取消</td><td>无</td><td><code>pipeline::quit()</code> 显式 early-exit</td></tr>
+    </table>
+
+    <div class="callout warn">
+      <strong>常见 Wait 陷阱</strong>：<code>cuda::memcpy_async</code> 只有当源是 global、目标是 shared、且<strong>双方至少 4-byte 对齐</strong>时才真正异步；
+      不满足时 nvcc 静默回退到同步 memcpy，性能完全消失。最佳对齐是 16 byte——用 <code>cuda::aligned_size_t&lt;16&gt;</code> 让编译器在编译期检查。
+    </div>
+
+
+    <h3>动态 shared 与 <code>cudaFuncSetAttribute</code> 进阶：占用率 vs 容量的权衡</h3>
+
+    <p>6.5.3 教你怎么把 shared memory 申请超 48KB；进一步要知道<strong>SM 内 L1/Shared 的统一物理 SRAM</strong>是分配出来的，多吃 shared 等于少吃 L1。<code>cudaFuncSetAttribute</code> 提供两个相关属性：</p>
+
+    <table>
+      <tr><th>Attribute</th><th>用途</th><th>取值</th></tr>
+      <tr><td><code>cudaFuncAttributeMaxDynamicSharedMemorySize</code></td><td>声明本 kernel 想申请的<strong>动态</strong> shared 上限（字节）</td><td>≤ <code>sharedMemPerBlockOptin</code>（A100=164KB, H100=228KB）</td></tr>
+      <tr><td><code>cudaFuncAttributePreferredSharedMemoryCarveout</code></td><td>指定 L1/Shared 切分偏好</td><td>0–100（百分比 shared）或 <code>cudaSharedmemCarveoutMaxShared</code> / <code>...MaxL1</code> / <code>...Default</code></td></tr>
+    </table>
+
+    <pre><code class="language-cpp">// 1) 解锁 100 KB 动态 shared（必须在第一次 launch 之前调）
+    size_t shm_bytes = 100 * 1024;
+    CUDA_CHECK(cudaFuncSetAttribute(
+        matmul_pipeline,
+        cudaFuncAttributeMaxDynamicSharedMemorySize,
+        shm_bytes));
+
+    // 2) 告诉 driver: 我希望尽量多 shared 而不是 L1
+    CUDA_CHECK(cudaFuncSetAttribute(
+        matmul_pipeline,
+        cudaFuncAttributePreferredSharedMemoryCarveout,
+        cudaSharedmemCarveoutMaxShared));
+
+    // 3) launch 时第三个参数 = shm_bytes
+    matmul_pipeline&lt;&lt;&lt;grid, block, shm_bytes, stream&gt;&gt;&gt;(...);</code></pre>
+
+    <p>kernel 内部用 <code>extern __shared__</code> 拿一段，自己切：</p>
+
+    <pre><code class="language-cpp">extern __shared__ __align__(16) unsigned char dyn_shm[];
+
+    float* As = reinterpret_cast&lt;float*&gt;(dyn_shm);
+    float* Bs = reinterpret_cast&lt;float*&gt;(dyn_shm + sizeof(float) * BM * BK * N_STAGES);
+    // __align__(16) 保证 float4 vec-load 可用</code></pre>
+
+    <p>真实数字（来自 CUTLASS profiler）：</p>
+
+    <table>
+      <tr><th>GPU</th><th>SM L1+Shared 总量</th><th>Max Dynamic Shared</th><th>典型 GEMM 配置</th></tr>
+      <tr><td>V100 (sm_70)</td><td>128 KB</td><td>96 KB</td><td>BM=128 BN=128 + 2-stage = 64 KB</td></tr>
+      <tr><td>A100 (sm_80)</td><td>192 KB</td><td>164 KB</td><td>BM=128 BN=128 + 4-stage = 96 KB</td></tr>
+      <tr><td>H100 (sm_90)</td><td>256 KB</td><td>228 KB</td><td>BM=256 BN=128 + 4-stage = 196 KB</td></tr>
+    </table>
+
+    <div class="callout danger">
+      <strong>常见错误：忘了 carveout</strong>
+      <ul>
+        <li>申请 100 KB 但没设 <code>...MaxDynamicSharedMemorySize</code> → 返回 <code>cudaErrorInvalidValue</code>，但 launch 时才报，新手以为是 kernel bug</li>
+        <li>申请 ≥ 64 KB 但仍走默认 carveout → 实际 shared 不够，被 driver 退到下一档（reserved bytes 算法吃掉一部分），并不报错，占用率掉一半</li>
+        <li>多 kernel 共用一个 .cu 文件，对其中一个 set attribute → <strong>只影响这一个 kernel</strong>。其他 kernel 的属性不受影响（这是好事，但容易误以为是全局）</li>
+      </ul>
+    </div>
+
+
+    <h3>Hopper TMA 完整用法：从 Host 端 <code>cuTensorMapEncodeTiled</code> 到 Kernel 内 <code>cp.async.bulk.tensor</code></h3>
+
+    <p>6.5.8 把 TMA 一笔带过。这里给出"从 host 到 device 的完整最小可运行例子"，让你明白这条指令背后<strong>有多少 boilerplate</strong>——这也是为什么 CUTLASS / ThunderKittens 要做封装。</p>
+
+    <h4>第 1 步：在 Host 端构造一个 <code>CUtensorMap</code>（描述符）</h4>
+
+    <pre><code class="language-cpp">#include &lt;cuda.h&gt;        // 必须用 driver API
+    #include &lt;cudaTypedefs.h&gt;
+
+    // global 矩阵：M × K, row-major, fp16
+    constexpr int M = 4096, K = 4096;
+    constexpr int BM = 128, BK = 32;          // tile / "box"
+
+    CUtensorMap tmap_A{};
+    uint64_t globalDim[2]    = { (uint64_t)K, (uint64_t)M };       // 列在前
+    uint64_t globalStride[1] = { K * sizeof(__half) };             // 行步
+    uint32_t boxDim[2]       = { (uint32_t)BK, (uint32_t)BM };
+    uint32_t elemStride[2]   = { 1, 1 };
+
+    CUresult res = cuTensorMapEncodeTiled(
+        &amp;tmap_A,                                     // out
+        CU_TENSOR_MAP_DATA_TYPE_FLOAT16,
+        /*tensorRank=*/2,
+        A_global_ptr,                                // 实际 global 指针
+        globalDim, globalStride, boxDim, elemStride,
+        CU_TENSOR_MAP_INTERLEAVE_NONE,
+        CU_TENSOR_MAP_SWIZZLE_128B,                  // ← 128B swizzle (默认 fp16 GEMM 用)
+        CU_TENSOR_MAP_L2_PROMOTION_L2_128B,
+        CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
+    assert(res == CUDA_SUCCESS);</code></pre>
+
+    <h4>第 2 步：把 <code>CUtensorMap</code> 作为 <code>__grid_constant__</code> 传给 kernel</h4>
+
+    <pre><code class="language-cpp">__global__ void gemm_tma(const __grid_constant__ CUtensorMap tmap_A,
+                             const __grid_constant__ CUtensorMap tmap_B,
+                             __half* C, int M, int N, int K) {
+        // 1) 准备 mbarrier
+        __shared__ alignas(8) uint64_t bar;
+        __shared__ alignas(128) __half As[BM][BK];   // 128B 对齐, 给 swizzle 用
+        __shared__ alignas(128) __half Bs[BK][BN];
+
+        if (threadIdx.x == 0) {
+            cuda::ptx::mbarrier_init(&amp;bar, 1);   // 期待 1 次 arrive (TMA 完成)
+        }
+        __syncthreads();
+
+        // 2) 一条指令发起 BM×BK 的 fp16 tile 拷贝
+        int32_t coords_A[2] = { 0 /*k0*/, blockIdx.y * BM /*m0*/ };
+        if (threadIdx.x == 0) {
+            cuda::ptx::cp_async_bulk_tensor(
+                cuda::ptx::space_shared,
+                cuda::ptx::space_global,
+                &amp;As[0][0],
+                &amp;tmap_A,
+                coords_A,
+                cuda::device::barrier_native_handle(bar));
+            // 告诉 barrier "等 BM*BK*sizeof(half) 字节"
+            cuda::ptx::mbarrier_arrive_expect_tx(
+                cuda::ptx::sem_release,
+                cuda::ptx::scope_cta,
+                cuda::ptx::space_shared,
+                &amp;bar, sizeof(As));
+        }
+
+        // 3) 等 TMA 完成 (try_wait_parity 是非阻塞 spin)
+        int parity = 0;
+        while (!cuda::ptx::mbarrier_try_wait_parity(&amp;bar, parity)) {}
+
+        // 4) 此时 As 里已经有数据 + 自带 128B swizzle 排布, 可以直接 wgmma
+        // wgmma_async(acc, As, Bs);
+    }</code></pre>
+
+    <h4>关键收益（vs cp.async）</h4>
+
+    <table>
+      <tr><th>指标</th><th>cp.async (Ampere)</th><th>TMA (Hopper)</th></tr>
+      <tr><td>发起指令数</td><td>每 thread 几十条</td><td>每 tile 1 条</td></tr>
+      <tr><td>edge / OOB 处理</td><td>kernel 内手算</td><td>tensor map 里声明，硬件自动 fill</td></tr>
+      <tr><td>swizzle</td><td>kernel 写 swizzle 函数</td><td>tensor map 里选 32B/64B/128B</td></tr>
+      <tr><td>同步</td><td><code>__pipeline_wait_prior</code></td><td>mbarrier (硬件 barrier)</td></tr>
+      <tr><td>kernel 寄存器占用</td><td>load 地址计算占 ~10 regs</td><td>~0（TMA 引擎独立做）</td></tr>
+    </table>
+
+    <div class="callout tip">
+      <strong>三个真实约束</strong>：
+      ① TMA 只在 sm_90+ 可用；②  global 必须 128 字节对齐；③ shared 必须按 swizzle pattern 对齐（128B swizzle → 1024 字节对齐，写 <code>__shared__ alignas(1024) ...</code>）。任一不满足 launch 时返回错误。
+    </div>
+
+    <div class="callout warn">
+      <strong>TMA 不能直接读到 register</strong>：目的地必须是 shared 或 distributed shared (cluster)。
+      要送进 register 需要再发一条普通 <code>ld.shared</code>——但这是免费的因为已经 swizzle 好了。
+    </div>
+
+
+    <h3>Cluster + DSMEM：跨 block 共享 shared memory（Hopper）</h3>
+
+    <p>Hopper 引入 <strong>Thread Block Cluster（CGA）</strong>：最多 8 个 block 组成一个簇，<strong>簇内 block 之间的 shared memory 可以互相读写</strong>，称为 Distributed Shared Memory（DSMEM）。可用容量受 cluster size、每 block 动态 shared 与 occupancy 限制，应查询属性并验证 launch 配置。</p>
+
+    <p>用法核心三步：</p>
+
+    <ol>
+      <li>在 kernel 上加 <code>__cluster_dims__(N, 1, 1)</code> 声明簇形状，或 launch 时通过 <code>cudaLaunchAttributeClusterDimension</code> 设</li>
+      <li>用 <code>cg::this_cluster()</code> 拿到 cluster handle</li>
+      <li>用 <code>cluster.map_shared_rank(local_ptr, peer_rank)</code> 把本 block 的 shared 指针映射成"peer block 上同样位置的 shared"</li>
+    </ol>
+
+    <pre><code class="language-cpp">#include &lt;cuda/barrier&gt;
+    #include &lt;cooperative_groups.h&gt;
+    namespace cg = cooperative_groups;
+
+    // 簇 = 4 个 block。每个 block 算 C 的 BM × BN，但 K 维 load 摊到 4 个 block
+    __global__ __cluster_dims__(4, 1, 1)
+    void cluster_gemm(const __half* A, const __half* B, __half* C,
+                      int M, int N, int K) {
+        using barrier_t = cuda::barrier&lt;cuda::thread_scope_block&gt;;
+
+        auto cluster = cg::this_cluster();
+        auto block   = cg::this_thread_block();
+        int  rank    = cluster.block_rank();          // 0..3
+        int  csize   = cluster.num_blocks();          // 4
+
+        __shared__ alignas(128) __half As[BM][BK];
+        __shared__ barrier_t bar;
+        if (block.thread_rank() == 0) init(&amp;bar, csize);  // 期 csize 次 arrive
+        cluster.sync();   // 等所有 block 的 barrier init 完
+
+        // 每 block 各自负责 K 维的 1/4
+        int k0 = rank * (K / csize);
+        int k1 = (rank + 1) * (K / csize);
+
+        for (int kt = k0; kt &lt; k1; kt += BK) {
+            // 1) 本地 load 一片
+            // (vector load 略)
+
+            // 2) 把自己 load 完的 As "发给"右邻居 block
+            int peer = (rank + 1) % csize;
+            __half* As_peer = cluster.map_shared_rank(&amp;As[0][0], peer);
+            // 这里是真·跨 block 的 shared 写！硬件走 DSMEM 链路（NVLink 内部）
+            for (int i = block.thread_rank(); i &lt; BM*BK; i += block.size()) {
+                As_peer[i] = As[i / BK][i % BK];
+            }
+
+            // 3) cluster-wide barrier 等大家都写完
+            cluster.sync();
+
+            // 现在 As 里有当前 block 的本地一片 + 来自左邻居的一片 → 可以做更大 K 的 mma
+        }
+    }</code></pre>
+
+    <pre class="mermaid">
+    graph TB
+        subgraph "Hopper SM Cluster (4 blocks)"
+          direction LR
+          B0["Block 0<br/>shared: As[0..]"] -.->|map_shared_rank| B1["Block 1<br/>shared: As[0..]"]
+          B1 -.->|map_shared_rank| B2["Block 2<br/>shared: As[0..]"]
+          B2 -.->|map_shared_rank| B3["Block 3<br/>shared: As[0..]"]
+          B3 -.->|map_shared_rank| B0
+        end
+        note["cluster.sync() 同步整簇"]
+        style B0 fill:#f3f1e8,stroke:#2f5d3a
+        style B1 fill:#f3f1e8,stroke:#2f5d3a
+        style B2 fill:#f3f1e8,stroke:#2f5d3a
+        style B3 fill:#f3f1e8,stroke:#2f5d3a
+    </pre>
+
+    <table>
+      <tr><th>层级</th><th>容量上限 (H100)</th><th>同步 API</th><th>典型用途</th></tr>
+      <tr><td>warp</td><td>—</td><td><code>__syncwarp()</code> / shfl</td><td>warp reduce</td></tr>
+      <tr><td>block</td><td>228 KB shared</td><td><code>__syncthreads()</code></td><td>tile matmul / softmax</td></tr>
+      <tr><td><strong>cluster (DSMEM)</strong></td><td>~3.6 MB across 16 blocks</td><td><code>cluster.sync()</code></td><td>超大 tile / 跨 block KV cache 共享</td></tr>
+      <tr><td>grid</td><td>HBM 全部</td><td><code>this_grid().sync()</code> + cooperative launch</td><td>全 reduce / 全 sort</td></tr>
+    </table>
+
+    <div class="callout warn">
+      <strong>cluster 不是 silver bullet</strong>：
+      <ul>
+        <li>cluster 内 block 必须同 SM <strong>组（GPC，~16 SM）</strong>—— H100 一个 GPC 16 SM 刚好容下 16 block cluster</li>
+        <li>实际可用 cluster size 受 <code>cudaOccupancyMaxPotentialClusterSize</code> 限制，超过会 launch failure</li>
+        <li>DSMEM 需要跨 SM 通信，是否优于本地 shared/global 路径取决于复用、tile 与 occupancy，必须用 profiler 验证</li>
+      </ul>
+    </div>
+
+    <h2 id="next" data-section="next">下一章导览</h2>
+    <p>第 7 章把相同的 tile、warp 通信和分层合并思路用于 reduction、scan 与 histogram。</p>
 
     <nav class="chapter-nav">
       <a class="prev" href="../ch05-memory/index.html"><span class="label">上一章</span>← 05 · 内存层级</a>

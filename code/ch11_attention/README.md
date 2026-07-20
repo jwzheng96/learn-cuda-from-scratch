@@ -10,3 +10,8 @@ make ARCH=sm_80 run
 ```
 
 教程: [`docs/ch11-attention/index.html`](../../docs/ch11-attention/index.html)
+
+## 练习
+
+- `01_causal_mask_starter.cu`：为 attention score 补全 causal mask。
+- `01_causal_mask_solution.cu`：在 `T=17, D=31` 上对照 CPU attention。

@@ -15,7 +15,7 @@
       <ol start="5"><li><a href="../ch05-memory/index.html">内存层级</a></li><li><a href="../ch06-tile/index.html">Shared Memory & Tile</a></li><li><a href="../ch07-reduce/index.html">Reduction & Scan</a></li><li><a href="../ch08-async/index.html">性能分析与异步</a></li></ol>
       <div class="stage">C · LLM</div>
       <ol start="9"><li><a href="../ch09-gemm/index.html">GEMM 深入</a></li><li><a href="../ch10-softmax/index.html" class="current">Softmax & Norm</a></li><li><a href="../ch11-attention/index.html">Attention 入门</a></li><li><a href="../ch12-flashattn/index.html">FlashAttention</a></li><li><a href="../ch13-llm-parts/index.html">LLM 必备零件</a></li><li><a href="../ch14-mini-llm/index.html">Capstone Mini-LLM</a></li></ol>
-      <div class="stage">附录</div><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
+      <div class="stage">D · 推理引擎基础</div><ol start="15"><li><a href="../ch15-profiling/index.html">GPU Profiling 实战</a></li></ol><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
     </nav>
   </aside>
 
@@ -23,14 +23,21 @@
     <h1>第 10 章 · Softmax 与 Norm</h1>
     <div class="chapter-meta"><span>⏱️ 60 分钟</span><span>🎯 写出 online softmax</span><span>📂 code/ch10_softmax/</span></div>
 
-    <h2>学习目标</h2>
+    <h2 id="goals" data-section="goals">学习目标</h2>
     <ul>
       <li>写出<strong>数值稳定</strong>的 softmax（必减 max）</li>
       <li>掌握 <span class="term" data-en="online softmax">在线 softmax</span>：合并 (max, sum) 的更新法则——FlashAttention 的核心</li>
       <li>写出 RMSNorm（Llama / GPT-NeoX 使用，比 LayerNorm 少一次求均值）</li>
     </ul>
 
-    <h2 id="stable">10.1 数值稳定的 Softmax</h2>
+    <h2 id="prerequisites" data-section="prerequisites">前置知识</h2>
+    <p>已完成 Ch07 与 Ch09，理解 block/warp reduction、浮点范围和 LLM 中的逐行张量运算。</p>
+
+    <h2 id="concepts" data-section="concepts">核心概念</h2>
+    <p>Softmax 和 Norm 都需要稳定的统计量合并；计算顺序既决定误差，也决定同步与访存成本。</p>
+
+    <h2 id="code" data-section="code">关键代码</h2>
+    <h3 id="stable">10.1 数值稳定的 Softmax</h3>
     <p>数学定义：</p>
 <pre><code>softmax(x_i) = exp(x_i) / sum_j exp(x_j)</code></pre>
     <p>直接实现的死法：<code>exp(50)</code> 已经 ≈ 5×10²¹，<code>exp(100)</code> 已经溢出 fp32 上限 ≈ 3.4×10³⁸。
@@ -130,19 +137,22 @@ for (int o = 16; o &gt; 0; o &gt;&gt;= 1) {
 
     <p><code>rsqrtf</code>（reciprocal sqrt）是单条 SFU 指令，比 <code>1.f / sqrtf(x)</code> 快很多。</p>
 
-    <h2>10.4 自检</h2>
+    <h2 id="output" data-section="output">运行结果</h2>
+    <p>验证每行 Softmax 概率和、Online Softmax 等价性，以及 RMSNorm 与 CPU reference 的容差。</p>
+
+    <h2 id="checklist" data-section="checklist">自检清单</h2>
     <details><summary>Q1: 为什么 softmax 减 max 不影响数学结果？</summary><p><code>exp(x - c) / sum exp(x - c) = e^{-c} * exp(x) / (e^{-c} * sum exp(x)) = exp(x) / sum exp(x)</code>，常数因子抵消。</p></details>
     <details><summary>Q2: online softmax 的合并公式怎么推？</summary><p>展开：<code>sum_old exp(x_i - m_old) * exp(m_old - m_new) = sum_old exp(x_i - m_new)</code>。所以 <code>l_new = l_old * exp(m_old - m_new) + new_part</code>。</p></details>
     <details><summary>Q3: LayerNorm 跟 BatchNorm 的差别？</summary><p>LN 沿 feature 维度归一（与 batch 无关），BN 沿 batch 维度归一。LLM 推理 batch=1 时 BN 无法工作，所以 Transformer 一律用 LN/RMSNorm。</p></details>
     <details><summary>Q4: RMSNorm 比 LayerNorm 真的更好吗？</summary><p>不一定"更好"，但<strong>更便宜</strong>（少一次 reduce, 少一个参数 β），且效果与 LayerNorm 接近。这就是 Llama 系列的选择。</p></details>
     <details><summary>Q5: 大 cols (D=8192) 时怎么办？</summary><p>每 row 一个 block 时 D=8192 → 32 thread / 32 elem each. 用 vectorized load (<code>float4</code>) 提带宽; 或者拆 row 用多 block + atomicAdd。</p></details>
 
-    <h2>10.5 练习</h2>
+    <h2 id="exercises" data-section="exercises">练习题</h2>
     <ol>
-      <li>把 <code>softmax.cu</code> 改成 fp16 输入 fp32 累加，对比 fp32 输入版的精度（typical max_abs ~1e-3）。</li>
+      <li>把 <code>softmax.cu</code> 改成 fp16 输入 fp32 累加，对比 fp32 输入版的精度，并记录 <code>max_abs/max_rel</code>。</li>
       <li>把 <code>online_softmax</code> 扩成<strong>支持 cols &gt; 1024</strong>：每 thread 处理多个 element，再 warp 合并。</li>
       <li>写一个 <strong>LayerNorm</strong> kernel（多一次 mean reduce），与 cpu_ref::layernorm 对拍。</li>
-      <li>用 <code>float4</code> vector load 重写 rmsnorm，看带宽是否提升 30%+。</li>
+      <li>用 <code>float4</code> vector load 重写 rmsnorm，对比 DRAM throughput、load transaction 数和端到端时间。</li>
     </ol>
 
     <h2 id="industry">10.6 工业实战：Welford、融合 norm+GEMM、fp16 数值与对齐</h2>
@@ -209,7 +219,7 @@ __global__ void fused_ln_qkv(const __half* X, const __half* W_qkv,
     }
 }</code></pre>
 
-    <p>实测加速：对 decode (M=1) 阶段提升 30-50%；prefill (M 大) 因为 GEMM 已经是瓶颈，融合收益小。</p>
+    <p>验证方式：对 decode (M=1) 与 prefill (M 大) 分开 profile。decode 更容易受小 kernel launch 和 HBM 往返影响，融合后重点看 kernel 数、global load/store bytes 和 CPU launch gap 是否下降；prefill 通常由大 GEMM 主导，融合收益需要端到端确认。</p>
 
     <h3>10.6.3 fp16 softmax 的数值技巧</h3>
 
@@ -245,18 +255,18 @@ __global__ void softmax_fp16(const __half* x, __half* y, int rows, int cols) {
 
     <p>softmax / norm 是 memory-bound（每个元素 O(1) FLOP）。把 fp16 用 <code>__half2</code> 一次读两个：</p>
 
-<pre><code class="language-cpp">// 慢: 一次一个 fp16
+<pre><code class="language-cpp">// Scalar path: load one fp16 value.
 for (int c = tid; c &lt; cols; c += BLOCK)
     sum += __half2float(x[c]);
 
-// 快: 一次 __half2 (相当于 fp16x2, 一条指令)
+// Vector path: load two fp16 values through __half2.
 const __half2* x2 = reinterpret_cast&lt;const __half2*&gt;(x);
 for (int c = tid; c &lt; cols / 2; c += BLOCK) {
     __half2 v = x2[c];
     sum += __half2float(__low2half(v)) + __half2float(__high2half(v));
 }</code></pre>
 
-    <p>用 <code>uint4</code> (= 8 fp16) 一次搬 16 字节，吞吐再 +30%。生产 norm kernel <strong>必</strong>向量化。</p>
+    <p>用 <code>uint4</code> (= 8 fp16) 一次搬 16 字节可以减少指令数并改善合并访问。生产 norm kernel 通常会向量化，但必须同时保证指针对齐、尾部处理和寄存器压力可控。</p>
 
     <h3>10.6.5 RMSNorm 与 GeLU 的 fp16 融合</h3>
 
@@ -274,7 +284,7 @@ y_norm = RMSNorm(y + residual)             // 下一层 norm</code></pre>
       <tr><td>GroupNorm</td><td>CV (Stable Diffusion U-Net)</td><td>按 group 分别 mean/var</td><td>γ, β</td></tr>
       <tr><td>BatchNorm</td><td>CV CNN 训练</td><td>跨 batch 维 mean/var</td><td>γ, β, running stats</td></tr>
     </table>
-    <p>LLM 推理基本只见 LayerNorm 和 RMSNorm。后者实现简单 30%，是新模型默认选项。</p>
+    <p>LLM 推理基本只见 LayerNorm 和 RMSNorm。RMSNorm 少一次 mean reduce、参数更少，是新模型常见默认选项；实际耗时差异要按 hidden size 和融合方式测。</p>
 
     <h2 id="frontier">10.7 研究前沿（2025-2026）：QK Norm、FP8 Softmax、超大融合</h2>
 
@@ -348,7 +358,7 @@ y_norm = RMSNorm(y + residual)             // 下一层 norm</code></pre>
         out[t*D+d] = __nv_fp8_e4m3(acc[i] / scale);
 }</code></pre>
 
-    <p>这一个 kernel 替代了 5 个独立 kernel + 4 次 HBM 来回。<strong>LLM decode 减少 30-50% 显存流量</strong>。TensorRT-LLM 的 fused MLP 全这么写。</p>
+    <p>这一个 kernel 替代了多个独立 kernel 和多次 HBM 往返。是否减少到预期字节数，要用 Nsight Compute 的 memory workload section 统计实际 global load/store；TensorRT-LLM 等推理引擎会把这类 MLP epilogue 尽量融合。</p>
 
     <h3>10.7.5 Online softmax 的扩展应用（2024-2025）</h3>
 
@@ -367,7 +377,7 @@ y_norm = RMSNorm(y + residual)             // 下一层 norm</code></pre>
       <li><strong>Z-Loss</strong>：辅助 loss 让 logsumexp 接近 0，fp8 训练标配</li>
     </ul>
 
-    <h2>10.8 常见坑</h2>
+    <h2 id="pitfalls" data-section="pitfalls">常见坑</h2>
     <ul>
       <li>忘记减 max → 长 attention logits 直接 inf，模型输出全 nan</li>
       <li>online softmax 的 <code>exp(m - m_new)</code> 当 m=-FLT_MAX 时报 -inf - 大数 = -inf，<code>exp(-inf) = 0</code>，正常；但初始值要小心设</li>
@@ -376,6 +386,180 @@ y_norm = RMSNorm(y + residual)             // 下一层 norm</code></pre>
       <li>QK Norm 漏掉 K 或 Q 任一边 → 训练 loss 看着没事但下游评测掉点</li>
       <li>fused kernel 一旦写错某一步，整个 kernel 失败但 stack trace 没用 — debug 把 fused 拆回独立 kernel 二分定位</li>
     </ul>
+
+    <h2 id="official-guide">10.9 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
+        <p class="chapter-meta-sub">Math Intrinsics、cg::reduce、向量化 I/O、Online Softmax 数学推导</p>
+        <div class="callout research">
+          <strong>本节定位</strong>：把 NVIDIA 官方
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
+        </div>
+
+    <h3>cuda::barrier 异步屏障：fused norm + TMA 加载的标配</h3>
+
+    <p>10.7.4 的 fused kernel 里所有 reduce 都用 <code>block_reduce_sum</code> + <code>__syncthreads()</code>。这套在 Ampere 够用，但 Hopper+ 想把"加载下一行 + 当前行 normalize"流水起来，就要换成 PG §4.11.2.2 介绍的 <strong>异步事务屏障</strong> <code>cuda::barrier</code>：</p>
+
+    <pre><code class="language-cpp">#include &lt;cuda/barrier&gt;
+    #include &lt;cuda/ptx&gt;
+    namespace ptx = cuda::ptx;
+
+    template &lt;int D, int BLOCK&gt;
+    __global__ void fused_rmsnorm_pipelined(
+        const __grid_constant__ CUtensorMap x_tmap,    // (T, D) 的 TMA 描述子
+        const __half* gamma, __half* y, int T)
+    {
+        __shared__ alignas(1024) __half buf[2][D];     // double buffer
+        #pragma nv_diag_suppress static_var_with_dynamic_init
+        __shared__ cuda::barrier&lt;cuda::thread_scope_block&gt; bar[2];
+
+        if (threadIdx.x == 0) { init(&amp;bar[0], 1); init(&amp;bar[1], 1); }
+        __syncthreads();
+
+        // 预加载第 0 行
+        if (threadIdx.x == 0) {
+            int crd[2] = {0, 0};
+            ptx::cp_async_bulk_tensor(
+                ptx::space_shared, ptx::space_global,
+                &amp;buf[0], &amp;x_tmap, crd,
+                cuda::device::barrier_native_handle(bar[0]));
+            cuda::device::barrier_arrive_tx(bar[0], 1, D * sizeof(__half));
+        }
+
+        for (int t = 0; t &lt; T; ++t) {
+            int cur = t &amp; 1, nxt = (t + 1) &amp; 1;
+
+            // 1) 提前发起第 t+1 行的 TMA load (重叠下面的 norm 计算)
+            if (t + 1 &lt; T &amp;&amp; threadIdx.x == 0) {
+                int crd[2] = {0, t + 1};
+                ptx::cp_async_bulk_tensor(
+                    ptx::space_shared, ptx::space_global,
+                    &amp;buf[nxt], &amp;x_tmap, crd,
+                    cuda::device::barrier_native_handle(bar[nxt]));
+                cuda::device::barrier_arrive_tx(bar[nxt], 1, D * sizeof(__half));
+            }
+
+            // 2) 等当前行 TMA 完成 (try_wait_parity 非阻塞)
+            while (!ptx::mbarrier_try_wait_parity(
+                      cuda::device::barrier_native_handle(bar[cur]),
+                      (t / 2) &amp; 1)) { }
+
+            // 3) RMSNorm 在 shared 上做 (fp32 累加, fp16 I/O)
+            float sq = 0.f;
+            #pragma unroll
+            for (int d = threadIdx.x; d &lt; D; d += BLOCK) {
+                float v = __half2float(buf[cur][d]); sq += v * v;
+            }
+            sq = block_reduce_sum(sq);
+            float inv = rsqrtf(sq / D + 1e-5f);
+
+            for (int d = threadIdx.x; d &lt; D; d += BLOCK) {
+                float v = __half2float(buf[cur][d]) * inv
+                        * __half2float(gamma[d]);
+                y[t * D + d] = __float2half(v);
+            }
+        }
+    }
+    </code></pre>
+
+    <div class="callout tip">
+      <strong>三个 v13.1 关键点：</strong>
+      <ul>
+        <li><strong>事务字节计数</strong>（<code>arrive_tx</code> 的第二个参数）= 该 phase TMA 搬运的总字节，硬件用它判断"加载是否完成"，比 cycle 计数精确。</li>
+        <li><strong>parity</strong> 翻转：每个 barrier 用一次后下一次必须翻 parity（PDF §4.11.2.2.3）；上面 <code>(t / 2) &amp; 1</code> 是因为 double buffer 每 2 个 iter 复用一次。</li>
+        <li><strong>shared 必须 1024 字节对齐</strong>（128B swizzle 要求）；不然 <code>cp.async.bulk.tensor</code> 直接 UB。</li>
+      </ul>
+    </div>
+
+    <p>收益采集表（Hopper/Blackwell，RMSNorm + QKV 前 norm 阶段；需在目标 GPU 上实测）：</p>
+    <table>
+      <tr><th>实现</th><th>单 row 时间</th><th>DRAM throughput</th><th>stall 变化</th></tr>
+      <tr><td><code>__syncthreads</code> + 同步 load</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>TMA load + barrier overlap</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+    </table>
+
+
+    <h3>TMA OOB fill：变长序列 RMSNorm 不再写边界判断</h3>
+
+    <p>实际 LLM 推理 batch 里每个 sample 的 T 不同（200 / 1000 / 8000 混搭很常见）。10.7.7 的 kernel 写成定长 T 会越界；改成变长又要每 thread 检查 <code>if (t &lt; T_actual)</code>，对 fp16 tight loop 是分支噪声。</p>
+
+    <p>v13.1 TMA 提供 <strong>越界自动填充</strong>，只需在主机端 <code>cuTensorMapEncodeTiled</code> 把最后一个参数从 <code>CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE</code> 换成 <code>CU_TENSOR_MAP_FLOAT_OOB_FILL_NAN_REQUEST_ZERO_FMA</code>：</p>
+
+    <pre><code class="language-cpp">// host side: rebuild tmap for each ragged batch; benchmark this cost.
+    cuTensorMapEncodeTiled(
+        &amp;tmap_x,
+        CUtensorMapDataType::CU_TENSOR_MAP_DATA_TYPE_FLOAT16,
+        /*rank*/ 2, dX,
+        global_dim,           // 用真实 T (而非 T_max)
+        global_stride, box_dim, elem_stride,
+        CUtensorMapInterleave::CU_TENSOR_MAP_INTERLEAVE_NONE,
+        CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B,
+        CUtensorMapL2promotion::CU_TENSOR_MAP_L2_PROMOTION_NONE,
+        // ↓↓↓ OOB 越界自动 fill 0 (对 fma 是 0 输入)
+        CUtensorMapFloatOOBfill::CU_TENSOR_MAP_FLOAT_OOB_FILL_NAN_REQUEST_ZERO_FMA);
+    </code></pre>
+
+    <div class="callout tip">
+      <strong>"NAN_REQUEST_ZERO_FMA" 这名字什么意思？</strong>
+      TMA 在越界位置写一个特殊 NaN bit pattern；当这个 NaN 进入随后的 FMA 指令时，硬件把它视为 0 参与运算。结果：
+      <ul>
+        <li>RMSNorm 的 <code>sum(x²)</code> 越界部分贡献 0，等价于"忽略边界"。</li>
+        <li>分母里的 <code>D</code> 要换成真实 <code>T_actual</code>（host 端算好传 kernel）。</li>
+        <li>非 FMA 指令（如 <code>__half2float</code>）拿到这个 NaN <strong>不会自动转 0</strong>——OOB fill 只对 FMA 链路有效，其他路径仍要手判。</li>
+      </ul>
+    </div>
+
+    <table>
+      <tr><th>OOB fill 模式</th><th>越界写入</th><th>典型场景</th></tr>
+      <tr><td><code>FILL_NONE</code> (默认)</td><td>UB</td><td>固定 shape</td></tr>
+      <tr><td><code>FILL_NAN_REQUEST_ZERO_FMA</code></td><td>NaN，FMA 自动当 0</td><td>变长 sequence norm / attention</td></tr>
+    </table>
+
+    <p>在 FlashAttention v3 里这个 enum 被广泛使用——边界 Q tile / K tile 经常不满 64 行，靠 OOB fill 省掉 mask 分支，是 FA v3 比 FA v2 在 short sequence 上仍提速的原因之一。</p>
+
+
+    <h3>向量化 load 的对齐铁律（v13.1 TMA &amp; cp.async 视角）</h3>
+
+    <p>10.6.4 节给了 <code>__half2</code> / <code>uint4</code> 向量化 load，但没说"什么时候硬件会拒绝"。下面依据 CUDA Programming Guide 13.2 的 <em>Asynchronous Data Copies</em> 对齐约束给出最小可用表：</p>
+
+    <table>
+      <tr><th>加载方式</th><th>每次最大字节</th><th>global 对齐</th><th>shared 对齐</th><th>失败方式</th></tr>
+      <tr><td>普通 <code>ld.global</code> fp16</td><td>2</td><td>2</td><td>—</td><td>慢但不崩</td></tr>
+      <tr><td><code>__half2</code></td><td>4</td><td>4</td><td>—</td><td>慢但不崩</td></tr>
+      <tr><td><code>float4 / uint4</code></td><td>16</td><td>16</td><td>—</td><td><strong>misaligned address → silent corruption</strong></td></tr>
+      <tr><td><code>cp.async</code> (sm_80+)</td><td>16</td><td>16</td><td>16</td><td>UB</td></tr>
+      <tr><td>TMA <code>SWIZZLE_NONE</code></td><td>tile</td><td>16</td><td>128</td><td>kernel launch fail</td></tr>
+      <tr><td>TMA <code>SWIZZLE_32B</code></td><td>tile</td><td>128</td><td>128</td><td>kernel launch fail</td></tr>
+      <tr><td>TMA <code>SWIZZLE_64B</code></td><td>tile</td><td>128</td><td>128</td><td>kernel launch fail</td></tr>
+      <tr><td>TMA <code>SWIZZLE_128B</code></td><td>tile</td><td>128</td><td><strong>1024</strong></td><td>kernel launch fail</td></tr>
+    </table>
+
+    <div class="callout danger">
+      <strong>常见踩坑：</strong>
+      Llama 权重 D=4096 fp16 = 8192 B，看似天然对齐；但 batch 内 token offset <code>t * D * 2</code> 只保证 8 字节对齐（如果 D 是奇数 token 才不齐）。
+      <strong>切 LoRA / MoE expert 时</strong>权重起始地址常常是 expert_id × small_size，<code>uint4</code> 一上就 corruption。
+      生产代码要么 <code>__builtin_assume_aligned</code> 手验证，要么 <code>cuMemAlloc</code> 时强制 128 B 对齐分配。
+    </div>
+
+    <pre><code class="language-cpp">// 保险写法: alignof 编译期检查 + 运行时 assert
+    template &lt;typename T, int VEC&gt;
+    __device__ __forceinline__ void vec_load(const T* p, T* out) {
+        static_assert(VEC * sizeof(T) &lt;= 16);
+        static_assert((VEC * sizeof(T) &amp; (VEC * sizeof(T) - 1)) == 0);   // 2 的幂
+        using vec_t = typename cuda::std::aligned_storage&lt;VEC * sizeof(T), VEC * sizeof(T)&gt;::type;
+        *reinterpret_cast&lt;vec_t*&gt;(out) = *reinterpret_cast&lt;const vec_t*&gt;(p);
+    }
+
+    // 调用前的运行时 assert (debug build)
+    assert(reinterpret_cast&lt;uintptr_t&gt;(ptr) % 16 == 0);
+    </code></pre>
+
+    <p>Hopper/Blackwell 上部分 FlashAttention 与 CUTLASS/CuTe kernels 会选择 TMA 路径；具体是否使用 TMA、
+      对齐到多少字节以及 tensor-map 约束取决于架构、dtype、tile 和实现。阅读源码时要从实际 copy atom 与
+      descriptor 反推要求，不能把单一路径概括成“所有 GMEM-to-SMEM 都是 TMA”。</p>
+
+    <h2 id="next" data-section="next">下一章导览</h2>
+    <p>第 11 章把 GEMM、Softmax 和张量布局串成完整的 scaled dot-product attention。</p>
 
     <nav class="chapter-nav">
       <a class="prev" href="../ch09-gemm/index.html"><span class="label">上一章</span>← 09 · GEMM</a>

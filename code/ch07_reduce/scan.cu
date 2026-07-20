@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 使用 warp shuffle 实现 block-level inclusive scan
+ * 参数: N=1003（源码内）
+ * 预期输出: scan CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch07-reduce/index.html#scan
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // scan.cu — block-level inclusive prefix sum using warp shuffle.
 //
@@ -11,6 +18,7 @@
 // 对应 HTML: docs/ch07-reduce/index.html#scan
 // =============================================================================
 #include "../common/cuda_utils.h"
+#include "../common/check.h"
 #include <cstdio>
 
 constexpr int BLOCK = 256;
@@ -47,17 +55,15 @@ __global__ void scan_block(const float* in, float* out, int n) {
 }
 
 int main() {
-    const int N = BLOCK;
-    std::vector<float> hin(N), hout(N);
+    const int N = 1003;
+    std::vector<float> hin(N), hout(N), href(N);
     for (int i = 0; i < N; ++i) hin[i] = 1.0f;
+    for (int i = 0; i < N; ++i) href[i] = float(i % BLOCK + 1);
     DeviceBuffer<float> din(N), dout(N);
     din.copy_from_host(hin.data());
-    scan_block<<<1, BLOCK>>>(din.ptr, dout.ptr, N);
+    scan_block<<<(N + BLOCK - 1) / BLOCK, BLOCK>>>(din.ptr, dout.ptr, N);
     KERNEL_CHECK();
     dout.copy_to_host(hout.data());
-    // expect inclusive scan of all-ones: 1, 2, 3, ..., N
-    std::printf("hout[0..7] = %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f\n",
-                hout[0], hout[1], hout[2], hout[3], hout[4], hout[5], hout[6], hout[7]);
-    std::printf("hout[255]  = %.0f  (expect %d)\n", hout[N - 1], N);
+    report("block_scan", allclose(hout, href));
     return 0;
 }

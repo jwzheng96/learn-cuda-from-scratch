@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 补全 compute capability 到 cores/SM 的查表逻辑
+ * 参数: 无
+ * 预期输出: 完成后为每张 GPU 打印非零 CUDA core 估算
+ * 对应 HTML 锚点: docs/ch01-intro/index.html#exercises
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // 练习 1: 扩展 device_query，打印每个 SM 上的 CUDA core 数。
 //
 // 提示: cudaDeviceProp 没有直接给 cores/SM。需要根据 (major, minor) 查表:

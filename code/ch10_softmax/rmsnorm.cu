@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 使用 block reduction 实现 RMSNorm
+ * 参数: rows=7, cols=1003（源码内）
+ * 预期输出: RMSNorm CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch10-softmax/index.html#rmsnorm
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // rmsnorm.cu — RMSNorm (used by Llama / GPT-NeoX) along the last dim.
 //
@@ -50,7 +57,7 @@ __global__ void rmsnorm_row(const float* x, const float* gamma, float* y,
 }
 
 int main() {
-    int rows = 1024, cols = 1024;
+    int rows = 7, cols = 1003;
     auto hx = make_random(rows * cols, 1, 1.f);
     auto hg = make_random(cols, 2, 1.f);
     std::vector<float> hy(rows * cols), href(rows * cols);
@@ -60,7 +67,7 @@ int main() {
     constexpr int BLOCK = 256;
     GpuTimer t; t.start();
     rmsnorm_row<BLOCK><<<rows, BLOCK>>>(dx.ptr, dg.ptr, dy.ptr, rows, cols, 1e-5f);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     dy.copy_to_host(hy.data());
 
     cpu_ref::rmsnorm(hx.data(), hg.data(), href.data(), rows, cols, 1e-5f);

@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 查询可见 NVIDIA GPU 的 CUDA 能力与资源上限
+ * 参数: 无
+ * 预期输出: 打印 CUDA 版本、GPU 名称、compute capability 与 SM/显存信息
+ * 对应 HTML 锚点: docs/ch01-intro/index.html#device-query
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // device_query.cu — print hardware capabilities of every visible GPU.
 //
@@ -39,8 +46,8 @@ int main() {
     }
 
     int driver_v = 0, runtime_v = 0;
-    cudaDriverGetVersion(&driver_v);
-    cudaRuntimeGetVersion(&runtime_v);
+    CUDA_CHECK(cudaDriverGetVersion(&driver_v));
+    CUDA_CHECK(cudaRuntimeGetVersion(&runtime_v));
     std::printf("CUDA driver:  %d.%d\n", driver_v / 1000, (driver_v % 100) / 10);
     std::printf("CUDA runtime: %d.%d\n", runtime_v / 1000, (runtime_v % 100) / 10);
     std::printf("Devices:      %d\n\n", n_dev);

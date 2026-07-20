@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 映射 block、thread、warp、lane 与全局线程编号
+ * 参数: 无
+ * 预期输出: 打印 80 个线程的 block/thread/warp/lane/gid
+ * 对应 HTML 锚点: docs/ch03-threads/index.html#mapping
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // thread_id_map.cu — print (block, thread) → global id mapping for tiny grid.
 //

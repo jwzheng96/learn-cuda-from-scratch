@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 使用每线程 4x4 register tile 实现 GEMM
+ * 参数: --M=37 --N=53 --K=29
+ * 预期输出: matmul_2d_tile CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch06-tile/index.html#exercises
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // Solution: 4x4 register tile per thread, BM=BN=64 BK=16, block 16x16.
 #include "../../common/cuda_utils.h"
 #include "../../common/cpu_ref.h"
@@ -69,9 +76,9 @@ __global__ void matmul_2d_tile(const float* A, const float* B, float* C,
 }
 
 int main(int argc, char** argv) {
-    int M = arg_int(argc, argv, "M", 1024);
-    int N = arg_int(argc, argv, "N", 1024);
-    int K = arg_int(argc, argv, "K", 1024);
+    int M = arg_int(argc, argv, "M", 37);
+    int N = arg_int(argc, argv, "N", 53);
+    int K = arg_int(argc, argv, "K", 29);
     auto hA = make_random(M * K, 1, 0.01f);
     auto hB = make_random(K * N, 2, 0.01f);
     std::vector<float> hC(M * N), href(M * N);
@@ -83,7 +90,7 @@ int main(int argc, char** argv) {
 
     GpuTimer t; t.start();
     matmul_2d_tile<<<grid, block>>>(dA.ptr, dB.ptr, dC.ptr, M, N, K);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     float ms = t.ms();
     dC.copy_to_host(hC.data());
     cpu_ref::gemm(hA.data(), hB.data(), href.data(), M, N, K);

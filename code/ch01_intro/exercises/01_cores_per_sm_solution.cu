@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 根据 compute capability 查表估算每个 SM 的 CUDA core 数
+ * 参数: 无
+ * 预期输出: 为每张可见 GPU 打印 SM 数、cores/SM 与总 CUDA core 估算
+ * 对应 HTML 锚点: docs/ch01-intro/index.html#exercises
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // Solution: cores_per_sm lookup table (synced with NVIDIA's helper_cuda.h).
 #include "../../common/cuda_utils.h"
 #include <cstdio>

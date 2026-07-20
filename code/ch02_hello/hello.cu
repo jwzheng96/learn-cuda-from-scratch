@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 编写并启动第一个 CUDA kernel
+ * 参数: 无
+ * 预期输出: 8 个线程和 4 个二维线程分别打印坐标，程序输出 done
+ * 对应 HTML 锚点: docs/ch02-hello/index.html#hello
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // hello.cu — the canonical first CUDA program.
 //

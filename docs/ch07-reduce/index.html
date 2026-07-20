@@ -15,7 +15,7 @@
       <ol start="5"><li><a href="../ch05-memory/index.html">内存层级</a></li><li><a href="../ch06-tile/index.html">Shared Memory & Tile</a></li><li><a href="../ch07-reduce/index.html" class="current">Reduction & Scan</a></li><li><a href="../ch08-async/index.html">性能分析与异步</a></li></ol>
       <div class="stage">C · LLM</div>
       <ol start="9"><li><a href="../ch09-gemm/index.html">GEMM 深入</a></li><li><a href="../ch10-softmax/index.html">Softmax & Norm</a></li><li><a href="../ch11-attention/index.html">Attention 入门</a></li><li><a href="../ch12-flashattn/index.html">FlashAttention</a></li><li><a href="../ch13-llm-parts/index.html">LLM 必备零件</a></li><li><a href="../ch14-mini-llm/index.html">Capstone Mini-LLM</a></li></ol>
-      <div class="stage">附录</div><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
+      <div class="stage">D · 推理引擎基础</div><ol start="15"><li><a href="../ch15-profiling/index.html">GPU Profiling 实战</a></li></ol><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
     </nav>
   </aside>
 
@@ -23,7 +23,7 @@
     <h1>第 7 章 · Reduction / Scan / Atomics</h1>
     <div class="chapter-meta"><span>⏱️ 60 分钟</span><span>🎯 写出 warp-shuffle reduce</span><span>📂 code/ch07_reduce/</span></div>
 
-    <h2>学习目标</h2>
+    <h2 id="goals" data-section="goals">学习目标</h2>
     <ul>
       <li>掌握 GPU reduction 五阶段优化套路（divergent → sequential → halved grid → unroll warp → shuffle）</li>
       <li>会用 <code>__shfl_down_sync / __shfl_up_sync</code> 在 warp 内交换数据</li>
@@ -33,7 +33,14 @@
 
     <p>本章看似工程小练习，但 Softmax (Ch10)、LayerNorm/RMSNorm、FlashAttention 的 online-softmax 全都依赖 block-reduce / warp-reduce 模板。<strong>写熟一次，受用整章 LLM。</strong></p>
 
-    <h2 id="reduce">7.1 Reduction：求和的五次进化</h2>
+    <h2 id="prerequisites" data-section="prerequisites">前置知识</h2>
+    <p>已完成 Ch06，理解 shared-memory tile、warp lane、同步和 bank conflict。</p>
+
+    <h2 id="concepts" data-section="concepts">核心概念</h2>
+    <p>Reduction、scan 和 atomic 都把大量线程的局部结果按层级合并；正确的同步范围决定正确性与扩展性。</p>
+
+    <h2 id="code" data-section="code">关键代码</h2>
+    <h3 id="reduce">7.1 Reduction：求和的五次进化</h3>
     <p>问题：把 N=16M 个 float 加在一起。理想带宽利用 = N×4 字节 / 时间 / peak。</p>
 
     <h3>v1: divergent 分歧版</h3>
@@ -70,16 +77,16 @@ for (int off = 16; off &gt; 0; off &gt;&gt;= 1)
     v += __shfl_down_sync(0xffffffff, v, off);
 // 32 个 warp-sum 写 shared, 让 warp 0 再 reduce 一次得到 block-sum</code></pre>
 
-    <p>实测对比（T4，N=16M）：</p>
+    <p>性能采集表（固定 GPU、N、编译参数与 repeats 后填写）：</p>
     <table>
       <tr><th>版本</th><th>关键改动</th><th>时间</th><th>带宽</th></tr>
-      <tr><td>v1</td><td>原始</td><td>~5.2 ms</td><td>~13 GB/s</td></tr>
-      <tr><td>v2</td><td>sequential addressing</td><td>~3.4 ms</td><td>~20 GB/s</td></tr>
-      <tr><td>v3</td><td>每 thread 加 2 个</td><td>~1.7 ms</td><td>~40 GB/s</td></tr>
-      <tr><td>v4</td><td>unroll last warp</td><td>~1.2 ms</td><td>~55 GB/s</td></tr>
-      <tr><td>v5</td><td>warp shuffle</td><td>~0.85 ms</td><td>~78 GB/s</td></tr>
+      <tr><td>v1</td><td>原始</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>v2</td><td>sequential addressing</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>v3</td><td>每 thread 加 2 个</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>v4</td><td>unroll last warp</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>v5</td><td>warp shuffle</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
     </table>
-    <p>v5 已经接近 T4 的 memory-bound roofline（实际 peak ≈ 250 GB/s，剩余差距来自 host-side finalize、grid 大小、L2 命中）。在 LLM 推理里基本用 v5 模板。</p>
+    <p>用 dram throughput、host-side finalize、grid 大小与 L2 命中解释 v5 和目标 GPU roofline 的差距；不要把其他设备的数字抄作本机结果。</p>
 
     <h2 id="shuffle">7.2 Warp Shuffle 详解</h2>
     <p>shuffle 指令让同 warp 内 32 个 lane 在寄存器之间直接交换数据，无需 shared memory：</p>
@@ -129,18 +136,21 @@ for (int i = tid; i &lt; 256; i += blockDim.x)
     <p>实测 (T4, N=16M)：</p>
     <table>
       <tr><th>方法</th><th>时间</th><th>说明</th></tr>
-      <tr><td>global atomic</td><td>~14 ms</td><td>热点冲突</td></tr>
-      <tr><td>shared + global</td><td>~0.4 ms</td><td>35× 加速</td></tr>
+      <tr><td>global atomic</td><td>TODO(on GPU)</td><td>测量热点冲突</td></tr>
+      <tr><td>shared + global</td><td>TODO(on GPU)</td><td>先验证直方图一致，再比较时间</td></tr>
     </table>
 
-    <h2>7.5 自检</h2>
-    <details><summary>Q1: warp shuffle 比 shared memory 快多少？</summary><p>~2×。shuffle 直接在 SM 内 register file 间传递，shared mem 至少要一次读 + 一次写，外加 bank conflict 风险。</p></details>
+    <h2 id="output" data-section="output">运行结果</h2>
+    <p>对拍 reduction、scan 与 histogram 的每条实现路径，并记录非整 block 尺寸下的边界结果。</p>
+
+    <h2 id="checklist" data-section="checklist">自检清单</h2>
+    <details><summary>Q1: warp shuffle 为什么可能优于 shared memory？</summary><p>shuffle 在 warp 内直接交换寄存器值，可省去 shared-memory 往返与 block barrier；实际差距取决于指令组合和 bank conflict。</p></details>
     <details><summary>Q2: <code>__shfl_*</code> 一定要 <code>_sync</code> 版吗？</summary><p>是的，CUDA 9+ 强制要 mask 参数（旧的不带 mask 版本已废弃）。原因：cooperative groups + Volta 后 warp 不再隐式同步。</p></details>
     <details><summary>Q3: <code>atomicAdd(&amp;p, v)</code> 对 float 安全吗？</summary><p>是。CUDA 提供 fp32 / fp16 原子加。但是 <strong>顺序不保证</strong>——多次浮点 atomicAdd 累加结果会受执行顺序影响，bit-wise 不可复现。</p></details>
     <details><summary>Q4: block 内有 64 warp，warp shuffle 如何处理跨 warp？</summary><p>不能。shuffle 只在同 warp 32 lane 内。跨 warp 必须经 shared memory。reduce v5 就是这个模式：每 warp 内 shuffle，warp 间用 shared。</p></details>
     <details><summary>Q5: 我能用 reduce v5 处理 N = 1B 吗？</summary><p>能。grid-stride loop，每 block 处理多个元素；最后用 host 把 grid 个 partial 加起来 → 单层 reduce 就够了。如果连 grid 都装不下 partial，再分级。</p></details>
 
-    <h2>7.6 练习</h2>
+    <h2 id="exercises" data-section="exercises">练习题</h2>
     <ol>
       <li>把 <code>reduce_v5</code> 改成"求最大值"：把 <code>+</code> 换成 <code>fmaxf</code>，warp shuffle 也跟着换 max。</li>
       <li>实现跨 block 的 scan：先 block 内 scan，导出每 block 的总和；再 scan 这些总和；最后把偏移加回所有 element。</li>
@@ -222,7 +232,7 @@ __global__ void sum_bad(const float* x, float* total, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i &lt; n) atomicAdd(total, x[i]);    // N 个 thread 排队
 }
-// N=1M 时大约比 reduce v5 慢 100×
+// Measure contention against reduce v5 on the same input and GPU.
 
 // ✅ 好: 先 block-wide reduce, 每 block 只 atomic 一次
 __global__ void sum_good(const float* x, float* total, int n) {
@@ -335,7 +345,8 @@ __global__ void __cluster_dims__(4, 1, 1) cluster_reduce(float* x, float* out, i
       <li>未命中部分正常 prefill, attention kernel 内把"命中段 + 新段"的 softmax<strong>分段在线 reduce</strong></li>
     </ol>
 
-    <p>这要求 attention kernel 能处理"两段不同来源的 K/V" → 等同于在 FlashAttention 里多加一个 (m, l) merge 步骤（跟 chunk prefill 同思路）。kernel 改动 ~50 行，吞吐对 chat 工作负载 +2-5×。</p>
+    <p>这要求 attention kernel 能处理"两段不同来源的 K/V"，等同于增加一个 (m, l) merge 步骤。
+      对 chat workload 的收益取决于前缀命中率、KV 传输、merge 成本和调度；应从真实 trace 测 goodput。</p>
 
     <h3>7.8.4 数值精度新挑战：fp8 / fp4 时代的累加</h3>
 
@@ -365,13 +376,307 @@ __global__ void __cluster_dims__(4, 1, 1) cluster_reduce(float* x, float* out, i
       <tr><td>跨 GPU all-reduce</td><td>NCCL <code>ncclAllReduce</code> / NVSHMEM</td></tr>
     </table>
 
-    <h2>7.9 常见坑</h2>
+    <h2 id="pitfalls" data-section="pitfalls">常见坑</h2>
     <ul>
       <li>shuffle mask 写错（不是全 1）→ kernel 偶发挂，难调</li>
       <li>v4 里假设 BLOCK ≥ 64 → BLOCK=32 时跑炸；写代码时加 static_assert</li>
       <li>float atomicAdd 累加 → 结果不可重现，需 BFGS-类算法时要注意</li>
       <li>跨 block 的 prefix sum 漏掉"加偏移"→ 各 block 内对，全局错</li>
     </ul>
+
+    <h2 id="official-guide">7.10 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
+        <p class="chapter-meta-sub">Cooperative Groups、Warp Primitives、Scoped Atomics、grid-wide reduce</p>
+        <div class="callout research">
+          <strong>本节定位</strong>：把 NVIDIA 官方
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
+        </div>
+
+    <h3>Ampere+ <code>__reduce_*_sync</code> 硬件原语：一条指令做完 warp reduce</h3>
+
+    <p>7.2 用 5 条 <code>__shfl_xor_sync</code> 折半实现 warp reduce。Ampere（sm_80+）给了硬件加速版：
+    <strong>一条 SASS 指令（<code>REDUX</code>）直接完成 warp 内 32 lane 的整数 reduce</strong>。</p>
+
+    <pre><code class="language-cpp">// CUDA 11+, sm_80+
+    // 头不需要额外 include, builtin
+    unsigned mask = 0xFFFFFFFF;
+
+    unsigned sum  = __reduce_add_sync(mask, x);   // 32 lane uint 求和
+    unsigned mn   = __reduce_min_sync(mask, x);   // min
+    unsigned mx   = __reduce_max_sync(mask, x);   // max
+    unsigned a    = __reduce_and_sync(mask, x);   // 按位与
+    unsigned o    = __reduce_or_sync (mask, x);   // 按位或
+    unsigned x_   = __reduce_xor_sync(mask, x);   // 按位异或</code></pre>
+
+    <p>对比 shfl 版（5 次循环 = 5 条 SHFL.IDX + 5 次加）：</p>
+
+    <table>
+      <tr><th>实现</th><th>SASS 指令数</th><th>典型延迟 (T4 cycles)</th><th>支持类型</th></tr>
+      <tr><td>5 × <code>__shfl_xor_sync</code> + 5 × add</td><td>按 SASS 记录</td><td>TODO(on GPU)</td><td>任意 32-bit POD</td></tr>
+      <tr><td><strong>1 × <code>__reduce_add_sync</code></strong></td><td>按 SASS 记录</td><td>TODO(on GPU)</td><td>仅 unsigned int / int</td></tr>
+    </table>
+
+    <div class="callout warn">
+      <strong>3 个限制</strong>：
+      <ul>
+        <li>只有 <strong>整数</strong>版本（unsigned/int），<strong>fp32 / fp16 不支持</strong>。fp 仍要走 shfl + add</li>
+        <li>必须 sm_80+。Volta/Turing 编译会回退到 shfl（不会报错但快不起来）</li>
+        <li>mask 必须是"参与 reduce 的活跃 lane"集合，否则结果未定</li>
+      </ul>
+    </div>
+
+    <p><strong>LLM 推理直接受益的地方</strong>：histogram 类（topk, expert routing 计数）、attention 里的 mask 统计、PagedAttention 的页计数——都是整数 reduce。fp32 / fp16 reduce 还是要靠 7.2 的 shfl 模板。</p>
+
+
+    <h3>Scoped Atomics：<code>cuda::atomic_ref<T, scope></code> 与内存序</h3>
+
+    <p>7.4 的 <code>atomicAdd</code> 是个简化版——它隐含<strong>设备级（system 之下、block 之上）</strong>的内存序与作用范围。
+    新代码应该用 libcu++ 的 <code>cuda::atomic_ref&lt;T, scope&gt;</code>，可以显式指定 scope 与 memory order，让编译器生成更合适的硬件指令。</p>
+
+    <table>
+      <tr><th>Scope</th><th>语义</th><th>开销</th></tr>
+      <tr><td><code>cuda::thread_scope_thread</code></td><td>只对本 thread 可见（≈ <code>volatile</code>）</td><td>~0</td></tr>
+      <tr><td><code>cuda::thread_scope_block</code></td><td>同 block 内其他 thread 可见</td><td>低，走 SM 本地</td></tr>
+      <tr><td><code>cuda::thread_scope_device</code></td><td>同 GPU 内其他 block 可见（默认 <code>atomicAdd</code> 等价）</td><td>中，走 L2</td></tr>
+      <tr><td><code>cuda::thread_scope_system</code></td><td>其他 GPU / CPU 可见（multi-GPU / unified memory）</td><td>高，走 NVLink / PCIe</td></tr>
+    </table>
+
+    <pre><code class="language-cpp">#include &lt;cuda/atomic&gt;
+
+    // 1) Block 内统计：scope_block 比 device 快几倍
+    __global__ void histogram_block(const int* in, int* hist_block, int n) {
+        __shared__ int local_h[256];
+        if (threadIdx.x &lt; 256) local_h[threadIdx.x] = 0;
+        __syncthreads();
+
+        cuda::atomic_ref&lt;int, cuda::thread_scope_block&gt; h_ref(local_h[0]);  // 绑定第 1 个 bin
+
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i &lt; n) {
+            int bin = in[i];
+            // 显式构造每个 bin 的 atomic_ref:
+            cuda::atomic_ref&lt;int, cuda::thread_scope_block&gt; bin_ref(local_h[bin]);
+            bin_ref.fetch_add(1, cuda::memory_order_relaxed);
+        }
+        __syncthreads();
+        // ... 把 local_h 加回 global ...
+    }
+
+    // 2) Multi-GPU 计数器：必须 system scope, 不然 P2P 看不到
+    __device__ unsigned int g_counter;
+    __global__ void worker() {
+        cuda::atomic_ref&lt;unsigned int, cuda::thread_scope_system&gt; cnt(g_counter);
+        cnt.fetch_add(1, cuda::memory_order_acq_rel);
+    }</code></pre>
+
+    <p>内存序 (Memory Order) 影响生成的 fence 指令：</p>
+
+    <table>
+      <tr><th>memory_order</th><th>作用</th><th>典型用途</th></tr>
+      <tr><td><code>relaxed</code></td><td>只保证原子性，不做 fence</td><td>计数器、histogram（结果与顺序无关）</td></tr>
+      <tr><td><code>acquire</code></td><td>本 atomic 之后的访问不能被 reorder 到之前</td><td>读 flag 然后读 data</td></tr>
+      <tr><td><code>release</code></td><td>本 atomic 之前的访问不能被 reorder 到之后</td><td>写 data 然后写 flag</td></tr>
+      <tr><td><code>acq_rel</code></td><td>同时两者</td><td>spinlock unlock</td></tr>
+      <tr><td><code>seq_cst</code></td><td>全序，最贵</td><td>一般避免</td></tr>
+    </table>
+
+    <p>用 <code>atomicCAS</code> 实现 spin lock 的现代写法：</p>
+
+    <pre><code class="language-cpp">__device__ void spin_lock(int* lock) {
+        cuda::atomic_ref&lt;int, cuda::thread_scope_device&gt; lk(*lock);
+        int expected = 0;
+        while (!lk.compare_exchange_weak(expected, 1,
+                                         cuda::memory_order_acquire,
+                                         cuda::memory_order_relaxed)) {
+            expected = 0;       // CAS 失败会改写 expected, 必须重置
+            __nanosleep(20);    // sm_70+ 主动让出, 避免热自旋
+        }
+    }
+    __device__ void spin_unlock(int* lock) {
+        cuda::atomic_ref&lt;int, cuda::thread_scope_device&gt; lk(*lock);
+        lk.store(0, cuda::memory_order_release);
+    }</code></pre>
+
+    <div class="callout danger">
+      <strong>"为什么我的 atomicAdd 跨 GPU 不对"</strong>：默认 <code>atomicAdd</code> 是 device scope，多 GPU 间不可见。
+      multi-GPU 必须用 <code>atomic_ref&lt;T, thread_scope_system&gt;</code> 或 <code>atomicAdd_system()</code>，否则跨 GPU peer 读到的还是旧值。
+    </div>
+
+
+    <h3>用 <code>cg::inclusive_scan</code> / <code>cg::exclusive_scan</code> 写跨 group scan</h3>
+
+    <p>7.3 手写了 Hillis-Steele warp scan。生产代码直接调 cooperative_groups 的 scan 模板：</p>
+
+    <pre><code class="language-cpp">#include &lt;cooperative_groups.h&gt;
+    #include &lt;cooperative_groups/scan.h&gt;
+    namespace cg = cooperative_groups;
+
+    __global__ void scan_kernel(int* data, int* result, int n) {
+        auto block = cg::this_thread_block();
+        auto warp  = cg::tiled_partition&lt;32&gt;(block);
+
+        int v = (threadIdx.x &lt; n) ? data[threadIdx.x] : 0;
+
+        // (a) warp 内 inclusive scan — 一行
+        int incl_warp = cg::inclusive_scan(warp, v, cg::plus&lt;int&gt;());
+
+        // (b) warp 内 exclusive scan — 同样一行
+        int excl_warp = cg::exclusive_scan(warp, v, cg::plus&lt;int&gt;());
+
+        // (c) block 内 inclusive scan：两层模式
+        __shared__ int warp_totals[32];
+        if (warp.thread_rank() == 31)
+            warp_totals[warp.meta_group_rank()] = incl_warp;
+        block.sync();
+
+        if (warp.meta_group_rank() == 0) {
+            int t = (warp.thread_rank() &lt; (blockDim.x / 32)) ? warp_totals[warp.thread_rank()] : 0;
+            t = cg::exclusive_scan(warp, t, cg::plus&lt;int&gt;());   // 各 warp 的偏移
+            if (warp.thread_rank() &lt; (blockDim.x / 32))
+                warp_totals[warp.thread_rank()] = t;
+        }
+        block.sync();
+
+        int block_incl = incl_warp + warp_totals[warp.meta_group_rank()];
+        if (threadIdx.x &lt; n) result[threadIdx.x] = block_incl;
+    }</code></pre>
+
+    <p>对比：</p>
+
+    <table>
+      <tr><th>方法</th><th>代码量</th><th>性能</th><th>跨架构</th></tr>
+      <tr><td>手写 Hillis-Steele</td><td>~10 行</td><td>基线</td><td>需自己 #ifdef sm_xx</td></tr>
+      <tr><td><code>cg::inclusive_scan</code></td><td>1 行</td><td>等于或略好（编译器选最优）</td><td>自动适配 sm_70/80/90</td></tr>
+      <tr><td>CUB <code>WarpScan::InclusiveSum</code></td><td>3 行（含 TempStorage）</td><td>同上</td><td>自动适配</td></tr>
+    </table>
+
+    <p>LLM 推理用 scan 的典型场景：</p>
+
+    <ul>
+      <li><strong>top-p sampling</strong>：对 vocab 排序后的 prob 做 inclusive scan，找截断点</li>
+      <li><strong>PagedAttention 路由</strong>：把"哪个 token 属于哪个序列"做 exclusive scan 得到 offset 数组</li>
+      <li><strong>稀疏 attention</strong>：把"哪些 KV 位置非零"做 scan 得到密集索引</li>
+      <li><strong>MoE token 重排</strong>：每个 expert 收到多少 token → 写出 scatter 索引</li>
+    </ul>
+
+    <div class="callout tip">
+      <strong>归类记忆</strong>：scope 越大，"自己写"越没意义——warp 级别 shfl 还能凭"想清楚的快感"匹敌库，block / cluster / grid 级别 99% 应该直接调 CUB / cooperative_groups。
+    </div>
+
+
+    <h3>Histogram 的三档优化：global atomic / shared 私有桶 / labeled_partition</h3>
+
+    <p>教程的 256-bin histogram 走了"global atomic"→"shared 私有桶 + 合并"两档。再加第三档"per-warp labeled_partition"，对 bin 数极少（&lt;32）场景非常快。</p>
+
+    <table>
+      <tr><th>方法</th><th>适用 bin 数</th><th>原理</th><th>T4 N=16M 耗时</th></tr>
+      <tr><td>① 全局 atomic</td><td>—</td><td>每元素 1 次 global atomicAdd</td><td>TODO(on GPU)</td></tr>
+      <tr><td>② shared 私有桶 + 全局合并 (7.4)</td><td>≤ 4K（取决于 shared）</td><td>block 内本地 atomic, 最后聚合</td><td>TODO(on GPU)</td></tr>
+      <tr><td>③ <strong>warp labeled_partition + 单次 add</strong></td><td>≤ 32</td><td>同 bin 的 lane 凑成一队, 队长一次性 add 总数</td><td>TODO(on GPU)</td></tr>
+    </table>
+
+    <pre><code class="language-cpp">#include &lt;cooperative_groups.h&gt;
+    #include &lt;cooperative_groups/labeled_partition.h&gt;
+    namespace cg = cooperative_groups;
+
+    // 假设 BIN 只有 16 种 (例: 4-bit quantized weight)
+    __global__ void hist_labeled(const uint8_t* in, int* hist, int n) {
+        auto block = cg::this_thread_block();
+        auto warp  = cg::tiled_partition&lt;32&gt;(block);
+
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i &gt;= n) return;
+
+        int bin = in[i];                         // 0..15
+
+        // 把 warp 32 lane 按 bin 标签分组
+        auto same_bin = cg::labeled_partition(warp, bin);
+
+        // 同 bin 的 lane 一起算 "我们这组有多少人"
+        int count = same_bin.size();
+
+        // 组里第一个 lane (rank 0) 出来做 1 次 atomicAdd
+        if (same_bin.thread_rank() == 0) {
+            atomicAdd(&amp;hist[bin], count);
+        }
+    }</code></pre>
+
+    <p><strong>为什么快</strong>：N=16M 元素 → 16M 次 atomic 变成 ~16M/32 = 500K 次 atomic（每 warp 平均按 bin 数分摊）。
+    原子数下降 32×，对低 bin 数场景立竿见影。LLM 里典型用例：<strong>weight INT4 量化后的统计</strong>（bin=16）、<strong>MoE top-k 路由计数</strong>（bin = 专家数 8/16/64）。</p>
+
+    <div class="callout warn">
+      <strong>bin 多时不要用 labeled_partition</strong>：bin=256 时 32 lane 平均 8 组、每组 4 人，atomic 数只降 4×；shared 私有桶仍是更优解。
+      阈值经验：<code>bin ≤ 32</code> 选 labeled_partition；<code>32 &lt; bin ≤ 4K</code> 选 shared 私有桶；<code>bin &gt; 4K</code> 必须分级。
+    </div>
+
+
+    <h3>跨 block reduce：cooperative launch + <code>this_grid().sync()</code> 与 atomic 兜底</h3>
+
+    <p>v5 reduce 默认让 host 把 grid 个 partial 相加。如果想 <strong>kernel 内部一次跑完</strong>（避免 D2H 回传），有两条路：</p>
+
+    <h4>方法 A：global atomic 兜底（任何架构通用）</h4>
+
+    <pre><code class="language-cpp">__global__ void reduce_atomic_final(const float* x, float* total, int n) {
+        auto block = cg::this_thread_block();
+        int gid = blockIdx.x * blockDim.x + threadIdx.x;
+
+        float v = (gid &lt; n) ? x[gid] : 0;
+        float block_sum = cg::reduce(block, v, cg::plus&lt;float&gt;());
+
+        if (threadIdx.x == 0)
+            atomicAdd(total, block_sum);  // ← 每 block 仅 1 次 atomic, OK
+    }
+    // 调用前 *total = 0</code></pre>
+
+    <h4>方法 B：cooperative launch + grid sync（sm_60+，没 atomic 噪声）</h4>
+
+    <pre><code class="language-cpp">__global__ void reduce_grid_sync(const float* x, float* partial, int n) {
+        auto grid  = cg::this_grid();          // 整 grid handle
+        auto block = cg::this_thread_block();
+
+        int tid = blockIdx.x * blockDim.x + threadIdx.x;
+        float v = (tid &lt; n) ? x[tid] : 0;
+        float bs = cg::reduce(block, v, cg::plus&lt;float&gt;());
+
+        if (threadIdx.x == 0) partial[blockIdx.x] = bs;
+
+        grid.sync();                            // 等所有 block 写完 partial
+
+        // 用 block 0 把 partial 数组再 reduce 一遍
+        if (blockIdx.x == 0) {
+            float t = (threadIdx.x &lt; gridDim.x) ? partial[threadIdx.x] : 0;
+            float total = cg::reduce(block, t, cg::plus&lt;float&gt;());
+            if (threadIdx.x == 0) partial[0] = total;
+        }
+    }</code></pre>
+
+    <p>但是 grid sync 必须用 <strong>cooperative launch</strong>：</p>
+
+    <pre><code class="language-cpp">// ❌ 普通 launch — kernel 跑时 grid.sync() 会死锁
+    reduce_grid_sync&lt;&lt;&lt;grid, block&gt;&gt;&gt;(x, partial, n);
+
+    // ✅ cooperative launch
+    void* args[] = { (void*)&amp;x, (void*)&amp;partial, (void*)&amp;n };
+    CUDA_CHECK(cudaLaunchCooperativeKernel(
+        (const void*)reduce_grid_sync, grid, block, args, 0, stream));</code></pre>
+
+    <table>
+      <tr><th>方法</th><th>架构</th><th>grid 上限</th><th>典型代价</th></tr>
+      <tr><td>A. global atomic 兜底</td><td>任意</td><td>无</td><td>1 次 atomic / block</td></tr>
+      <tr><td>B. cooperative + grid sync</td><td>sm_60+</td><td>占用率 occupancy 限制：grid 必须能<strong>全部驻留</strong> SM</td><td>1 次跨 grid fence</td></tr>
+    </table>
+
+    <div class="callout danger">
+      <strong>方法 B 的 grid 上限陷阱</strong>：cooperative launch 要求"所有 block 同时驻留 SM"，
+      即 <code>grid ≤ num_SM × max_blocks_per_SM</code>。A100 (108 SM × 16) = 1728 block 上限。
+      超过会返回 <code>cudaErrorCooperativeLaunchTooLarge</code>。所以 N 极大时还得用方法 A（block 数无上限）或两阶段 reduce。
+    </div>
+
+    <p>2025+ Hopper / Blackwell 推出 <strong>Cluster + DSMEM reduce</strong>（教程已在 7.8.1 介绍）作为方法 B 的中间档，介于 block 和 grid 之间，没有 occupancy 限制。</p>
+
+    <h2 id="next" data-section="next">下一章导览</h2>
+    <p>第 8 章用 streams、graphs 和 Nsight 把单 kernel 分析扩展到整条异步时间线。</p>
 
     <nav class="chapter-nav">
       <a class="prev" href="../ch06-tile/index.html"><span class="label">上一章</span>← 06 · Tile</a>

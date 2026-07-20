@@ -35,7 +35,10 @@
         <li><a href="ch13-llm-parts/index.html">LLM 必备零件</a></li>
         <li><a href="ch14-mini-llm/index.html">Capstone Mini-LLM</a></li>
       </ol>
-      <div class="stage">附录</div>
+      <div class="stage">D · 推理引擎基础</div>
+      <ol start="15">
+        <li><a href="ch15-profiling/index.html">GPU Profiling 实战</a></li>
+      </ol>
       <ol style="counter-reset: ch -1">
         <li style="list-style:none"><a href="glossary.html">📖 术语表</a></li>
       </ol>
@@ -46,8 +49,8 @@
 
     <div class="hero">
       <h1>CUDA × LLM 推理实战教程</h1>
-      <p class="tagline">一本用 14 章带你从 Hello CUDA 走到手写 GPT-2 推理引擎的代码级教材。</p>
-      <div class="author">14 章 · 6500+ 行 HTML · 50+ 个 CUDA 示例 · 中文 · 面向 LLM 系统工程师</div>
+      <p class="tagline">一本用 15 章主线带你从 Hello CUDA 走到手写 GPT-2，再用 Profiling 建立工业调优方法的代码级教材。</p>
+      <div class="author">15 章 · 6500+ 行 HTML · 50+ 个 CUDA 示例 · 中文 · 面向 LLM 系统工程师</div>
     </div>
 
     <p>
@@ -60,7 +63,7 @@
       每章 <strong>三段式</strong>：基础原理（含 Mermaid 图与可运行代码）→ 工业实战（生产经验、调试、调优）→
       2025-2026 研究前沿（Blackwell / FP4 / DeepSeek-V3 / MLA / FA v3-v4 等）。
       配套 GitHub 仓库 <a href="https://github.com/jwzheng96/learn-cuda-from-scratch">jwzheng96/learn-cuda-from-scratch</a>，
-      51 个 .cu/.h 文件，每个 kernel 都有 CPU reference 对拍。
+      55+ 个 .cu/.h 文件，每个 kernel 都有 CPU reference 对拍。
     </p>
 
     <div class="callout tip">
@@ -147,6 +150,15 @@
         <div class="num">Chapter 14</div>
         <div class="title">Capstone Mini-LLM</div>
         <div class="desc">用自己的 kernel 跑通 GPT-2 推理 + 服务化方案</div>
+      </a>
+    </div>
+
+    <div class="stage-banner" data-part="PART D">推理引擎基础 · 用证据走向工业优化</div>
+    <div class="roadmap">
+      <a class="card" href="ch15-profiling/index.html">
+        <div class="num">Chapter 15</div>
+        <div class="title">GPU Profiling 实战</div>
+        <div class="desc">Nsight / NVTX / roofline / KV cache layout / 主流 GPU 选型</div>
       </a>
     </div>
 

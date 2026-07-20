@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 查询不同 block size 与 kernel 资源占用对应的理论 occupancy
+ * 参数: 无
+ * 预期输出: 打印 light/heavy kernel 的 active blocks 与 occupancy
+ * 对应 HTML 锚点: docs/ch04-arch/index.html#occupancy
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // occupancy_probe.cu — ask the runtime: what's my occupancy for kernel X?
 //
@@ -33,7 +40,7 @@ void report_occupancy(const char* name, K kernel, int block) {
     int active = 0;
     CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
         &active, (const void*)kernel, block, /*dynSmem=*/0));
-    cudaDeviceProp p; cudaGetDeviceProperties(&p, 0);
+    cudaDeviceProp p; CUDA_CHECK(cudaGetDeviceProperties(&p, 0));
     int warps_per_sm = active * (block / 32);
     int max_warps = p.maxThreadsPerMultiProcessor / 32;
     std::printf("  %-15s block=%4d  active blocks/SM=%2d  warps/SM=%2d/%d  occ=%5.1f%%\n",
@@ -42,7 +49,7 @@ void report_occupancy(const char* name, K kernel, int block) {
 }
 
 int main() {
-    cudaDeviceProp p; cudaGetDeviceProperties(&p, 0);
+    cudaDeviceProp p; CUDA_CHECK(cudaGetDeviceProperties(&p, 0));
     std::printf("GPU: %s (sm_%d%d, %d SMs)\n\n", p.name, p.major, p.minor, p.multiProcessorCount);
 
     for (int b : {64, 128, 256, 512, 1024}) {

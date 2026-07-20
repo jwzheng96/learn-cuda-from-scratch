@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 比较一线程一元素与 grid-stride vector add
+ * 参数: --N=4194304 --block=256
+ * 预期输出: 两种 vector add 均 CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch03-threads/index.html#vec-add
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // vec_add.cu — canonical 1D vector addition with proper bounds check.
 //
@@ -45,7 +52,7 @@ int main(int argc, char** argv) {
     int grid = (N + block - 1) / block;
     t.start();
     vec_add_v1<<<grid, block>>>(da.ptr, db.ptr, dc.ptr, N);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     float ms_v1 = t.ms();
     dc.copy_to_host(hc.data());
 
@@ -57,7 +64,7 @@ int main(int argc, char** argv) {
     int grid2 = 1024;
     t.start();
     vec_add_grid_stride<<<grid2, block>>>(da.ptr, db.ptr, dc.ptr, N);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     float ms_v2 = t.ms();
     dc.copy_to_host(hc.data());
     report("vec_add_grid_stride", allclose(hc, hc_ref));

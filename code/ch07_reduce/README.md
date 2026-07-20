@@ -11,3 +11,8 @@ make ARCH=sm_80 run
 ```
 
 教程：[`docs/ch07-reduce/index.html`](../../docs/ch07-reduce/index.html)
+
+## 练习
+
+- `01_block_reduce_starter.cu`：补全 shared-memory block reduction。
+- `01_block_reduce_solution.cu`：验证 `N=1003` 尾部 block 的参考实现。

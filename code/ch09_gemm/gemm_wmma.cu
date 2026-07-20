@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 使用 WMMA 16x16x16 Tensor Core 完成 fp16 GEMM
+ * 参数: --M=64 --N=64 --K=64（均须为 16 的倍数）
+ * 预期输出: WMMA 与 CPU reference 在 fp16 容差内 PASS
+ * 对应 HTML 锚点: docs/ch09-gemm/index.html#wmma
+ * 硬件要求: CUDA 12.4+, sm_70+, 1 GPU
+ */
 // =============================================================================
 // gemm_wmma.cu — Tensor Core GEMM using WMMA API (16x16x16 fp16, fp32 accumulator).
 //
@@ -48,9 +55,9 @@ __global__ void gemm_wmma_kernel(const __half* A, const __half* B, float* C,
 }
 
 int main(int argc, char** argv) {
-    int M = arg_int(argc, argv, "M", 2048);
-    int N = arg_int(argc, argv, "N", 2048);
-    int K = arg_int(argc, argv, "K", 2048);
+    int M = arg_int(argc, argv, "M", 64);
+    int N = arg_int(argc, argv, "N", 64);
+    int K = arg_int(argc, argv, "K", 64);
     if (M % 16 || N % 16 || K % 16) { std::printf("M/N/K must be multiple of 16\n"); return 1; }
 
     std::vector<float> hAf(M * K), hBf(K * N), hC(M * N);
@@ -59,6 +66,8 @@ int main(int argc, char** argv) {
     std::vector<__half> hA(M * K), hB(K * N);
     for (int i = 0; i < M * K; ++i) hA[i] = __float2half(hAf[i]);
     for (int i = 0; i < K * N; ++i) hB[i] = __float2half(hBf[i]);
+    for (int i = 0; i < M * K; ++i) hAf[i] = __half2float(hA[i]);
+    for (int i = 0; i < K * N; ++i) hBf[i] = __half2float(hB[i]);
 
     __half *dA, *dB; float* dC;
     CUDA_CHECK(cudaMalloc(&dA, M * K * sizeof(__half)));
@@ -72,13 +81,18 @@ int main(int argc, char** argv) {
 
     GpuTimer t; t.start();
     gemm_wmma_kernel<<<grid, block>>>(dA, dB, dC, M, N, K);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     float ms = t.ms();
     CUDA_CHECK(cudaMemcpy(hC.data(), dC, M * N * sizeof(float), cudaMemcpyDeviceToHost));
+    std::vector<float> href(M * N);
+    cpu_ref::gemm(hAf.data(), hBf.data(), href.data(), M, N, K);
+    report("gemm_wmma", allclose(hC, href, 1e-2f, 1e-2f));
 
     std::printf("wmma fp16  MNK=%dx%dx%d  %.3f ms  %.1f GFLOPS\n",
                 M, N, K, ms, 2.0 * M * N * K / (ms * 1e6));
     std::printf("hC[0,0]=%.4f  hC[7,7]=%.4f\n", hC[0], hC[7 * N + 7]);
-    cudaFree(dA); cudaFree(dB); cudaFree(dC);
+    CUDA_CHECK(cudaFree(dA));
+    CUDA_CHECK(cudaFree(dB));
+    CUDA_CHECK(cudaFree(dC));
     return 0;
 }

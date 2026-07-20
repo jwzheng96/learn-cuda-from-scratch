@@ -12,9 +12,9 @@ CHAPTERS := \
 	ch01_intro ch02_hello ch03_threads ch04_arch \
 	ch05_memory ch06_tile ch07_reduce ch08_async \
 	ch09_gemm ch10_softmax ch11_attention ch12_flashattn \
-	ch13_llm_parts ch14_mini_llm
+	ch13_llm_parts ch14_mini_llm ch15_profiling
 
-.PHONY: all clean run bench help $(CHAPTERS)
+.PHONY: all clean run bench verify verify-static help $(CHAPTERS)
 
 help:
 	@echo "Targets:"
@@ -22,6 +22,7 @@ help:
 	@echo "  make clean                 clean every chapter"
 	@echo "  make run                   build + execute every chapter's demos"
 	@echo "  make bench                 run benchmarks (core chapters only)"
+	@echo "  make verify                run static tutorial quality gates"
 	@echo "  make ch09_gemm             build only ch09"
 	@echo "  make ARCH=sm_75 all        target T4"
 	@echo ""
@@ -45,10 +46,14 @@ run:
 	done
 
 bench:
-	@for c in ch05_memory ch06_tile ch09_gemm ch12_flashattn ch14_mini_llm; do \
+	@for c in ch05_memory ch06_tile ch09_gemm ch12_flashattn ch14_mini_llm ch15_profiling; do \
 		echo "==> benching $$c"; \
 		$(MAKE) -C code/$$c ARCH=$(ARCH) bench; \
 	done
+
+verify verify-static:
+	python3 scripts/verify_tutorial.py --root .
+	python3 -m unittest scripts.tests.test_verify_tutorial -v
 
 $(CHAPTERS):
 	$(MAKE) -C code/$@ ARCH=$(ARCH) all

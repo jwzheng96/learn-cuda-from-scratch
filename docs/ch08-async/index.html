@@ -15,7 +15,7 @@
       <ol start="5"><li><a href="../ch05-memory/index.html">内存层级</a></li><li><a href="../ch06-tile/index.html">Shared Memory & Tile</a></li><li><a href="../ch07-reduce/index.html">Reduction & Scan</a></li><li><a href="../ch08-async/index.html" class="current">性能分析与异步</a></li></ol>
       <div class="stage">C · LLM</div>
       <ol start="9"><li><a href="../ch09-gemm/index.html">GEMM 深入</a></li><li><a href="../ch10-softmax/index.html">Softmax & Norm</a></li><li><a href="../ch11-attention/index.html">Attention 入门</a></li><li><a href="../ch12-flashattn/index.html">FlashAttention</a></li><li><a href="../ch13-llm-parts/index.html">LLM 必备零件</a></li><li><a href="../ch14-mini-llm/index.html">Capstone Mini-LLM</a></li></ol>
-      <div class="stage">附录</div><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
+      <div class="stage">D · 推理引擎基础</div><ol start="15"><li><a href="../ch15-profiling/index.html">GPU Profiling 实战</a></li></ol><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
     </nav>
   </aside>
 
@@ -23,7 +23,7 @@
     <h1>第 8 章 · 性能分析与异步执行</h1>
     <div class="chapter-meta"><span>⏱️ 60 分钟</span><span>🎯 用 Nsight 找瓶颈</span><span>📂 code/ch08_async/</span></div>
 
-    <h2>学习目标</h2>
+    <h2 id="goals" data-section="goals">学习目标</h2>
     <ul>
       <li>会用 Nsight Compute（kernel 内部）和 Nsight Systems（系统级 timeline）</li>
       <li>读懂 roofline、内存吞吐、stall reason 等关键指标</li>
@@ -31,7 +31,11 @@
       <li>用 CUDA Graphs 把"成千上万次 launch"压成一次</li>
     </ul>
 
-    <h2 id="roofline">8.1 Roofline 模型：在哪个屋顶下？</h2>
+    <h2 id="prerequisites" data-section="prerequisites">前置知识</h2>
+    <p>已完成 Ch05–07，能区分计算、访存和同步瓶颈，并会使用 <code>GpuTimer</code>。</p>
+
+    <h2 id="concepts" data-section="concepts">核心概念</h2>
+    <h3 id="roofline">8.1 Roofline 模型：在哪个屋顶下？</h3>
     <p>性能分析的第一原则：先看你<strong>受限于什么</strong>。</p>
 
 <pre class="mermaid">
@@ -81,7 +85,8 @@ ncu-ui report.ncu-rep          # 图形界面看 roofline、source counter</code
       <tr><td>Bank Conflicts</td><td><code>l1tex__data_bank_conflicts_pipe_lsu_mem_shared</code></td><td>shared 冲突计数</td><td>非 0 → padding 或换 layout</td></tr>
     </table>
 
-    <h2 id="streams">8.4 CUDA Streams — H2D 与计算重叠</h2>
+    <h2 id="code" data-section="code">关键代码</h2>
+    <h3 id="streams">8.4 CUDA Streams — H2D 与计算重叠</h3>
     <p>默认 stream（NULL stream）上所有操作串行。开多个 stream，CUDA 才能并发执行：</p>
 
 <pre class="mermaid">
@@ -116,10 +121,10 @@ for (int s = 0; s &lt; 4; ++s) {
 }
 for (int s = 0; s &lt; 4; ++s) cudaStreamSynchronize(streams[s]);</code></pre>
 
-    <p>实测见 <a href="../../code/ch08_async/multi_stream.cu">multi_stream.cu</a>。典型加速 1.5–2.5×（取决于 H2D 与 kernel 时间的比值）。</p>
+    <p>实测见 <a href="../../code/ch08_async/multi_stream.cu">multi_stream.cu</a>。多 stream 是否加速取决于 H2D、kernel、D2H 三段时间是否接近，以及拷贝引擎和 SM 是否能同时工作；用 Nsight Systems 看 timeline 才能下结论。</p>
 
     <h2 id="graphs">8.5 CUDA Graphs — 干掉 launch overhead</h2>
-    <p>每次 kernel launch 大约消耗 5-10 μs。LLM 推理一个 token 要触发几十次 kernel → launch 开销可达毫秒级，对小 model 来说致命。</p>
+    <p>kernel launch 有固定开销，具体数字随驱动、CPU、功耗状态和采集方式变化。LLM 推理一个 token 要触发很多小 kernel 时，这部分开销会在 timeline 上形成可见空洞，对小 model 和低 batch decode 尤其明显。</p>
 
     <p>CUDA Graphs 思路：<strong>把一连串 launch "录制"</strong>成一个图对象，重放时只付一次 launch 开销。</p>
 
@@ -138,20 +143,23 @@ cudaGraphInstantiate(&amp;exec, graph, nullptr, nullptr, 0);
 cudaGraphLaunch(exec, s);
 cudaStreamSynchronize(s);</code></pre>
 
-    <p>典型加速（见 <a href="../../code/ch08_async/cuda_graph_demo.cu">cuda_graph_demo.cu</a>）：1000 次小 kernel 从 ~8 ms 降到 ~2 ms。</p>
+    <p>建议用 <a href="../../code/ch08_async/cuda_graph_demo.cu">cuda_graph_demo.cu</a> 采集本机结果：记录 graph 前后的 kernel 数、CPU launch gap、GPU idle gap 和端到端时间，而不是套用固定加速比。</p>
 
     <div class="callout">
       <strong>📚 工业实践</strong>：vLLM 和 TensorRT-LLM 都用 CUDA Graphs 包裹"单步 decoding"——固定 batch、固定 seq len bucket、固定 layer，把每步内的几十次 kernel 录成一张图。
     </div>
 
-    <h2>8.6 自检</h2>
+    <h2 id="output" data-section="output">运行结果</h2>
+    <p>用 Nsight Systems 核对 H2D、kernel、D2H 是否真实重叠，并区分 eager launch 与 CUDA Graph replay。</p>
+
+    <h2 id="checklist" data-section="checklist">自检清单</h2>
     <details><summary>Q1: 为什么 H2D 用 pageable 不能异步？</summary><p>CUDA 必须先确保 host 内存不被 OS 换出。pageable 时 driver 要 stage 复制一次，过程同步。pinned 内存本身锁定，DMA 直接读取。</p></details>
-    <details><summary>Q2: 多 stream 一定加速吗？</summary><p>不一定。如果 kernel 长 → H2D 短，重叠收益小。如果 GPU 已经 100% busy，开更多 stream 反而轮流抢占。Nsight Systems 看 timeline 才能确认。</p></details>
+    <details><summary>Q2: 多 stream 一定加速吗？</summary><p>不一定。如果 copy 相对 kernel 很短，重叠收益小；如果受限资源已饱和，更多 stream 只会竞争。用 Nsight Systems timeline 和端到端时间确认。</p></details>
     <details><summary>Q3: CUDA Graph 适合哪类工作负载？</summary><p>① 重复执行 ② 形状/参数不变 ③ kernel 很小很多。LLM decoding 完美命中。训练时形状变化大，graph 收益小。</p></details>
     <details><summary>Q4: 同一 stream 上的 kernel 会并发吗？</summary><p>不会。同 stream 严格 FIFO。要并发必须开多 stream + 显式无依赖。</p></details>
     <details><summary>Q5: <code>cudaEventRecord</code> 在 stream 上等什么？</summary><p>等该 stream 上 event 之前的所有命令完成。配 cudaEventSynchronize 或 cudaStreamWaitEvent 可做 stream-to-stream 同步（不需要 host 参与）。</p></details>
 
-    <h2>8.7 练习</h2>
+    <h2 id="exercises" data-section="exercises">练习题</h2>
     <ol>
       <li>用 <code>nsys profile</code> 跑 <code>multi_stream.cu</code>，截图 timeline，标出 H2D / kernel / D2H 的重叠区。</li>
       <li>把 <code>cuda_graph_demo.cu</code> 改成 capture 一个"矩阵乘 → softmax → 矩阵乘"序列（用前面章节的 kernel）。</li>
@@ -229,12 +237,13 @@ ncu --launch-count 1 --launch-skip 100 ./app</code></pre>
 
     <h3>8.8.4 必看的 10 个 ncu 指标</h3>
 
-    <table>
+    <table data-evidence="exercise">
+      <caption>练习：在目标 GPU 上测量并记录这些指标，不使用固定“正常值”。</caption>
       <tr><th>指标</th><th>含义</th><th>正常区间</th><th>异常含义</th></tr>
-      <tr><td>sm__throughput.avg.pct_of_peak_sustained_elapsed</td><td>SM 利用率</td><td>&gt;70% (compute-bound) 或 &lt;30% (mem-bound)</td><td>中间值最可疑</td></tr>
-      <tr><td>dram__throughput.avg.pct_of_peak_sustained_elapsed</td><td>HBM 利用率</td><td>&gt;80% mem-bound kernel 期望</td><td>&lt;30% + 期望 mem-bound = coalescing 差</td></tr>
+      <tr><td>sm__throughput.avg.pct_of_peak_sustained_elapsed</td><td>SM 利用率</td><td>结合 roofline 与 pipe metrics</td><td>不能单独判定 compute-bound</td></tr>
+      <tr><td>dram__throughput.avg.pct_of_peak_sustained_elapsed</td><td>HBM 利用率</td><td>结合 requested/actual bytes</td><td>低值可能来自 cache、同步或访问效率</td></tr>
       <tr><td>smsp__sass_thread_inst_executed_op_fadd_pred_on...</td><td>fp32 指令吞吐</td><td>—</td><td>跟期望 GFLOPS 对照</td></tr>
-      <tr><td>sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed</td><td>Tensor Core 活跃%</td><td>&gt;50% for fp16 GEMM</td><td>0 → 没触发 TC</td></tr>
+      <tr><td>sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed</td><td>Tensor Core 活跃度</td><td>与 SASS、dtype、shape 对照</td><td>无活动时检查是否生成 MMA 指令</td></tr>
       <tr><td>l1tex__data_bank_conflicts_pipe_lsu_mem_shared</td><td>shared bank conflict 计数</td><td>0</td><td>非 0 → 加 padding 或 swizzle</td></tr>
       <tr><td>smsp__warps_active.avg.per_cycle_active</td><td>平均活跃 warp / SM</td><td>vs max 比例 = achieved occupancy</td><td>低 → block 太小或资源占用高</td></tr>
       <tr><td>smsp__warp_issue_stalled_long_scoreboard_per_warp_active</td><td>等内存 stall</td><td>—</td><td>高 → 内存 bound</td></tr>
@@ -329,7 +338,7 @@ __device__ void check_eos(int token, cudaGraphConditionalHandle h) {
     else                 cudaGraphSetConditional(h, 1);
 }</code></pre>
 
-    <p>意义：<strong>一次 launch 能跑完整个生成过程</strong>，包括动态停止判断。vLLM 0.6+ 和 TRT-LLM 已在用，端到端延迟 -20-40%。</p>
+    <p>意义：<strong>一次 launch 能跑完整个生成过程</strong>，包括动态停止判断。端到端收益取决于每 token 小 kernel 数量、batch bucket 稳定性和 host scheduler 开销，需要用 decode-only trace 验证。</p>
 
     <h3>8.9.2 Nsight Compute 2025 — fp4 / fp8 Roofline 支持</h3>
 
@@ -376,7 +385,7 @@ graph LR
       <li>graph 内部参数（KV 位置、当前 token）用 <code>cudaGraphExecKernelNodeSetParams</code> 动态更新</li>
     </ul>
 
-    <p>实测端到端：纯 CUDA Graph 帮你省 ~30% latency；持久化 kernel 再省 ~10%；两者组合是 SOTA。</p>
+    <p>端到端是否更快要用线上形状复现：CUDA Graph 主要减少 host launch gap，persistent kernel 主要减少调度往返，两者收益会被 batch、KV 读带宽、sampling 和网络通信稀释。</p>
 
     <h3>8.9.5 NVSHMEM / 多 GPU 异步通信</h3>
 
@@ -402,7 +411,7 @@ graph LR
 
     <p>关键 KPI：单 GPU 不是 throughput 而是<strong>"在关键路径上的占比"</strong>。这是大规模分布式训练 / 推理性能工程的工作模式。</p>
 
-    <h2>8.10 常见坑</h2>
+    <h2 id="pitfalls" data-section="pitfalls">常见坑</h2>
     <ul>
       <li>用 pageable host 内存做 async memcpy → 实际是同步，看 nsys 才发现重叠"消失"</li>
       <li>graph capture 时 kernel 参数指针不能改 → 改了需要 <code>cudaGraphExecUpdate</code></li>
@@ -410,6 +419,508 @@ graph LR
     </ul>
 
     <p>到此<strong>阶段 B 结束</strong>。你已经具备了写高性能 kernel 的全部工具。下一章我们用这些工具一气呵成把 GEMM 推到接近硬件极限。</p>
+
+    <h2 id="official-guide">8.11 CUDA 官方手册精讲（CUDA Programming Guide 13.2（核验：2026-07-20））</h2>
+        <p class="chapter-meta-sub">PDL、Graph Lifecycle、Conditional Nodes、Stream-ordered Alloc、Green Context</p>
+        <div class="callout research">
+          <strong>本节定位</strong>：把 NVIDIA 官方
+          <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/" target="_blank">CUDA Programming Guide 13.2（核验：2026-07-20）</a>
+          当前版中和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。引用按命名章节回查，避免把旧版编号当作稳定接口。
+        </div>
+
+    <h3>Stream 优先级 + Programmatic Dependent Launch (PDL，sm_90+)</h3>
+
+    <p>8.4 让 H2D 与计算并发；现在 Hopper 推进一步：<strong>同 stream 上的两个 kernel 也能"前一个还没完，后一个就先启动"</strong>。这叫 PDL（Programmatic Dependent Launch）。</p>
+
+    <p>动机：每个 kernel 都有"前奏"（preamble）—— 比如读常量、清 accumulator、做 epilogue 之前的 norm 准备。
+    这些前奏可以与上游 kernel 的<strong>结尾</strong>并行。</p>
+
+    <pre class="mermaid">
+    gantt
+        title PDL 前后对比
+        dateFormat X
+        axisFormat %s
+        section 传统串行
+        primary_kernel       :a1, 0, 60
+        secondary_kernel     :a2, 60, 100
+        section 启用 PDL
+        primary_kernel       :b1, 0, 60
+        secondary_preamble   :b2, 50, 60
+        secondary_main       :b3, 60, 90
+    </pre>
+
+    <pre><code class="language-cpp">__global__ void primary_kernel(...) {
+        // 真正的计算
+        do_work();
+
+        // 在这里告诉硬件："我已经发出全部数据写，你可以开始 secondary 的前奏了"
+        cudaTriggerProgrammaticLaunchCompletion();
+
+        // 这之后还可以做尾部工作 (与 secondary 的前奏并行)
+        finalize();
+    }
+
+    __global__ void secondary_kernel(...) {
+        // 与 primary 完全独立的前奏
+        setup_constants();
+        init_accumulator();
+
+        // 真正需要 primary 输出之前: 等 primary 数据可见
+        cudaGridDependencySynchronize();
+
+        // 现在可以读 primary 写过的内存
+        use_primary_output();
+    }
+
+    // Launch:
+    primary_kernel&lt;&lt;&lt;g, b, 0, stream&gt;&gt;&gt;();
+
+    cudaLaunchAttribute attr;
+    attr.id  = cudaLaunchAttributeProgrammaticStreamSerialization;
+    attr.val.programmaticStreamSerializationAllowed = 1;
+    cudaLaunchConfig_t cfg{};
+    cfg.gridDim = g; cfg.blockDim = b; cfg.stream = stream;
+    cfg.attrs = &amp;attr; cfg.numAttrs = 1;
+    cudaLaunchKernelEx(&amp;cfg, secondary_kernel);</code></pre>
+
+    <table>
+      <tr><th>条件</th><th>说明</th></tr>
+      <tr><td>计算能力</td><td>sm_90+ (Hopper / Blackwell)</td></tr>
+      <tr><td>关键 API</td><td><code>cudaTriggerProgrammaticLaunchCompletion()</code>（primary）+ <code>cudaGridDependencySynchronize()</code>（secondary）</td></tr>
+      <tr><td>launch 方式</td><td>必须 <code>cudaLaunchKernelEx</code> + <code>cudaLaunchAttributeProgrammaticStreamSerialization</code></td></tr>
+      <tr><td>收益验证</td><td>secondary 的前奏与 primary 尾部是否真的重叠，要用 Nsight Systems 看 stream 依赖和 kernel overlap</td></tr>
+    </table>
+
+    <div class="callout warn">
+      <strong>不是保证</strong>：PDF 明确说 "this behavior is opportunistic and not guaranteed to lead to concurrent kernel execution. Reliance on concurrent execution in this manner is unsafe and can lead to deadlock."
+      所以 secondary 必须能正确处理"primary 数据还没好"的情况（用 <code>cudaGridDependencySynchronize()</code> 兜底）。
+    </div>
+
+    <div class="callout tip">
+      <strong>LLM 推理里的 PDL</strong>：
+      vLLM / TensorRT-LLM 的 attention → norm 序列、norm → MLP 序列都是 PDL 候选。
+      TRT-LLM 等引擎会在 Hopper kernel 上尝试这类依赖缩短；是否有收益取决于相邻 kernel 的前奏比例和真实依赖点。
+    </div>
+
+
+    <h3>CUDA Graphs 完整生命周期：Explicit API vs Stream Capture vs Update</h3>
+
+    <p>8.5 给了 stream capture 的简单写法。<strong>生产代码常用混合三种构建方式</strong>，各有适用场景。</p>
+
+    <table>
+      <tr><th>构建方式</th><th>典型用法</th><th>优点</th><th>缺点</th></tr>
+      <tr><td>① Stream Capture</td><td>把现成 stream 代码"录"成图</td><td>改动最小, kernel 代码不动</td><td>必须能 capture（部分 API 不允许）</td></tr>
+      <tr><td>② Explicit API (<code>cudaGraphAdd*Node</code>)</td><td>从零构造图节点 + 显式 deps</td><td>完全控制 deps 拓扑</td><td>boilerplate 多</td></tr>
+      <tr><td>③ <code>cudaGraphExecUpdate</code> + 模板图</td><td>同样形状的图复用 graphExec，只改 kernel args</td><td>避免反复 instantiate</td><td>结构必须严格一样</td></tr>
+    </table>
+
+    <h4>方式 ②：Explicit API（更灵活，LLM 推理常用）</h4>
+
+    <pre><code class="language-cpp">cudaGraph_t g;
+    cudaGraphCreate(&amp;g, 0);
+
+    // 创建一个 kernel 节点
+    cudaGraphNode_t n_qkv, n_attn, n_proj;
+    cudaKernelNodeParams kp_qkv{};
+    kp_qkv.func = (void*)qkv_kernel;
+    kp_qkv.gridDim = grid; kp_qkv.blockDim = blk;
+    void* args_qkv[] = { ... };
+    kp_qkv.kernelParams = args_qkv;
+    cudaGraphAddKernelNode(&amp;n_qkv, g, nullptr, 0, &amp;kp_qkv);
+
+    // attn 依赖 qkv
+    cudaGraphAddKernelNode(&amp;n_attn, g, &amp;n_qkv, 1, &amp;kp_attn);
+
+    // proj 依赖 attn
+    cudaGraphAddKernelNode(&amp;n_proj, g, &amp;n_attn, 1, &amp;kp_proj);
+
+    // 实例化为可执行图
+    cudaGraphExec_t exec;
+    cudaGraphInstantiate(&amp;exec, g, nullptr, nullptr, 0);</code></pre>
+
+    <h4>方式 ③：每步只改参数，复用 graphExec（最省时间）</h4>
+
+    <p>LLM decode 每步只改 (KV 位置 token_pos, 当前 token id)。如果每步重新 capture / instantiate，会把图构建成本放进热路径；用 update 可以复用已实例化的 graphExec。两者差距请在目标机器上测。</p>
+
+    <pre><code class="language-cpp">// 第一次：建好图 + instantiate
+    // (省略 build...)
+    cudaGraphInstantiate(&amp;exec, g, nullptr, nullptr, 0);
+
+    // 每步 decode：只改某个 kernel 节点的参数
+    cudaKernelNodeParams new_params{};
+    new_params.func = (void*)attn_kernel;
+    new_params.gridDim = grid;
+    void* new_args[] = { &amp;KV_ptr, &amp;token_pos_NEW, ... };
+    new_params.kernelParams = new_args;
+
+    // 关键 API：原地改 exec 里某个节点的参数
+    cudaGraphExecKernelNodeSetParams(exec, n_attn, &amp;new_params);
+
+    // Replay after updating parameters.
+    cudaGraphLaunch(exec, stream);</code></pre>
+
+    <pre class="mermaid">
+    graph LR
+        A["第 1 次:<br/>Build graph"] --> B["Instantiate<br/>TODO(on GPU)"]
+        B --> C["Launch<br/>TODO(on GPU)"]
+        C --> D["第 N 次:<br/>SetKernelNodeParams<br/>TODO(on GPU)"]
+        D --> E["Re-Launch<br/>TODO(on GPU)"]
+        E --> D
+        style B fill:#f3f1e8,stroke:#a86420
+        style D fill:#f3f1e8,stroke:#2f5d3a
+    </pre>
+
+    <div class="callout warn">
+      <strong>SetParams 的限制</strong>：
+      <ul>
+        <li>不能改 grid / block dim（结构变更）</li>
+        <li>不能改 kernel function pointer</li>
+        <li>不能加 / 删节点 — 这些必须用 <code>cudaGraphExecUpdate</code> 整张图替换</li>
+        <li>参数指针本身可以指新地址，但<strong>地址必须仍合法 / 可访问</strong></li>
+      </ul>
+    </div>
+
+
+    <h3>CUDA Graphs 条件节点（Conditional Nodes，CUDA 12.4+）</h3>
+
+    <p>教程 8.9.1 给了 <code>cudaGraphConditionalHandle</code> 用法的轮廓。这里给四种条件节点的完整 API 表 + Device Graph Launch 关联。</p>
+
+    <table>
+      <tr><th>类型</th><th>枚举</th><th>语义</th><th>典型用途</th></tr>
+      <tr><td>If</td><td><code>cudaGraphCondTypeIf</code></td><td>handle != 0 时执行 body 一次</td><td>条件分支（"是否走 speculative"）</td></tr>
+      <tr><td>While</td><td><code>cudaGraphCondTypeWhile</code></td><td>handle != 0 时反复执行 body</td><td>LLM 生成循环到 EOS</td></tr>
+      <tr><td>If-Else</td><td><code>cudaGraphCondTypeIf</code> + 第 2 body</td><td>有 else 分支版的 If</td><td>quant vs fp16 路径切换</td></tr>
+      <tr><td>Switch</td><td><code>cudaGraphCondTypeSwitch</code></td><td>handle 值选 N 个 body 之一</td><td>多路 routing（如 batch size bucket）</td></tr>
+    </table>
+
+    <p>简化版 LLM decode-loop graph 骨架：</p>
+
+    <pre><code class="language-cpp">cudaGraph_t graph;
+    cudaGraphCreate(&amp;graph, 0);
+
+    // 1) 主输入节点：初始化 token_count = 0
+    // (省略 memset 节点)
+
+    // 2) 创建 conditional handle, 默认值 = 1 (进入循环)
+    cudaGraphConditionalHandle keep_going;
+    cudaGraphConditionalHandleCreate(&amp;keep_going, graph, /*defaultLaunchValue=*/1,
+                                     cudaGraphCondAssignDefault);
+
+    // 3) 添加 While 节点：body 是子图
+    cudaGraphNode_t while_node;
+    cudaGraphNodeParams while_params{};
+    while_params.type                  = cudaGraphNodeTypeConditional;
+    while_params.conditional.handle    = keep_going;
+    while_params.conditional.type      = cudaGraphCondTypeWhile;
+    while_params.conditional.size      = 1;
+    cudaGraphAddNode(&amp;while_node, graph, /*deps=*/nullptr, 0, &amp;while_params);
+
+    // 4) 取出 while 的 body 子图, 往里加 kernel
+    cudaGraph_t body = while_params.conditional.phGraph_out[0];
+    add_attention_kernel(body, ...);
+    add_mlp_kernel(body, ...);
+    add_sample_kernel(body, ..., &amp;new_token);
+    // 5) 在 body 最后加一个 kernel: 读 new_token, 如果 == EOS 则把 handle 设为 0
+    add_check_eos_kernel(body, &amp;new_token, keep_going);
+
+    // 6) Instantiate + Launch
+    cudaGraphExec_t exec;
+    cudaGraphInstantiate(&amp;exec, graph, nullptr, nullptr, 0);
+    cudaGraphLaunch(exec, stream);  // 一次 launch, 跑完整个 decode loop!</code></pre>
+
+    <p>在 body 内的 kernel 用 device 函数更新 handle：</p>
+
+    <pre><code class="language-cpp">__device__ void cudaGraphSetConditional(cudaGraphConditionalHandle handle,
+                                            unsigned int value);
+
+    __global__ void check_eos(int* new_token, cudaGraphConditionalHandle h) {
+        if (threadIdx.x == 0 &amp;&amp; blockIdx.x == 0) {
+            cudaGraphSetConditional(h, (*new_token == EOS_ID) ? 0 : 1);
+        }
+    }</code></pre>
+
+    <div class="callout tip">
+      <strong>验证重点</strong>：
+      对比 host 循环 "launch decode graph N 次" 与 While conditional graph 时，不要只看单次 replay 时间；
+      要记录每 token CPU gap、graph replay 次数、EOS 分支频率和小模型 decode 的端到端 TPOT。
+    </div>
+
+    <div class="callout warn">
+      <strong>调试很难</strong>：conditional graph 一旦 instantiate 就是"黑盒"，标准 cuda-gdb 不能进 body。
+      常用调试手段：① 把 body 单独拿出来用普通 graph 跑一遍验证；② 在 check_eos kernel 里多写几个 printf；③ 用 nsys trace 验证条件分支频率。
+    </div>
+
+
+    <h3>Stream-Ordered Memory Allocator (<code>cudaMallocAsync</code>) — 流内分配释放</h3>
+
+    <p>传统 <code>cudaMalloc</code> 与 <code>cudaFree</code> 是 <strong>全局同步</strong> 操作——会等所有 stream 上的 GPU 工作完成。在 LLM 推理里，每步 decode 都临时申请 KV / workspace 时，这会成为主要瓶颈。</p>
+
+    <p>解法：<code>cudaMallocAsync</code> / <code>cudaFreeAsync</code> —— 让分配和释放都<strong>挂到指定 stream 上</strong>，与 kernel 一样按 stream order 调度，不阻塞其他流：</p>
+
+    <pre><code class="language-cpp">cudaStream_t s;
+    cudaStreamCreate(&amp;s);
+
+    void* d_workspace;
+    cudaMallocAsync(&amp;d_workspace, 64 * 1024 * 1024, s);  // 流序分配, 不阻塞
+
+    my_kernel&lt;&lt;&lt;g, b, 0, s&gt;&gt;&gt;(d_workspace, ...);          // 用
+
+    cudaFreeAsync(d_workspace, s);                          // 流序释放, 不阻塞</code></pre>
+
+    <p>底层有一个 <strong>memory pool</strong> 复用机制：第二次 malloc 同样大小时，driver 直接拿回上次释放的 chunk，不进 OS。</p>
+
+    <h4>调 release threshold 控制"留多少缓存"</h4>
+
+    <pre><code class="language-cpp">cudaMemPool_t pool;
+    cudaDeviceGetDefaultMempool(&amp;pool, device);
+
+    // 默认 0 → 每次 sync 都把所有空闲块还给 OS
+    // 设大 (如 1 GB) → 池里保留 1 GB 不还, 下次再 alloc 就是池命中
+    uint64_t threshold = 1ULL * 1024 * 1024 * 1024;
+    cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &amp;threshold);
+
+    // 或者完全不还
+    uint64_t never = UINT64_MAX;
+    cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &amp;never);</code></pre>
+
+    <table>
+      <tr><th>场景</th><th>分配次数 / sec</th><th>cudaMalloc</th><th>cudaMallocAsync (池命中)</th></tr>
+      <tr><td>LLM decode workspace (变长)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>PagedAttention KV 页</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>训练 forward / backward act</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+    </table>
+
+    <h4>统计：池吃了多少显存</h4>
+
+    <pre><code class="language-cpp">struct PoolStats { uint64_t reserved, used; };
+    PoolStats st;
+    cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, &amp;st.reserved);
+    cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent,     &amp;st.used);
+    // reserved = 池占的物理内存; used = 已分配未释放的</code></pre>
+
+    <div class="callout tip">
+      <strong>与 CUDA Graphs 配合</strong>：<code>cudaMallocAsync</code> 调用<strong>可以被 stream capture 录进 Graph</strong>，对应"内存分配节点"。
+      这意味着 decode-loop graph 内部的临时 buffer 也能交给池管理，进一步减少 host 干预。
+    </div>
+
+    <div class="callout warn">
+      <strong>多 stream 用同一块要加 event 同步</strong>：跨 stream 用 cudaMallocAsync 分配的内存，必须用 event 让其他 stream wait 后才能访问，
+      否则未定义行为。同步规则与普通 stream-ordered 工作相同。
+    </div>
+
+
+    <h3>Green Contexts：把 SM 切给"高优先级请求"用</h3>
+
+    <p>8.8.6 的 stream 优先级是 "调度顺序" 提示，硬件并不保证立即抢占。<strong>Green Context</strong>（CUDA 12.4+，Hopper 起 driver API；CUDA 13.1+ runtime API）走得更彻底：直接<strong>把 GPU 物理切分</strong>，划一片专用 SM 给某个 stream，谁也抢不走。</p>
+
+    <table>
+      <tr><th>对比</th><th>Stream Priority</th><th>Green Context</th><th>MPS</th><th>MIG</th></tr>
+      <tr><td>切分粒度</td><td>软调度</td><td>SM (16/32/...)</td><td>软调度 + 进程隔离</td><td>整 GPU 硬件分区</td></tr>
+      <tr><td>立即可用 SM</td><td>否, 等 block 切换</td><td>是, 永远空</td><td>否</td><td>是</td></tr>
+      <tr><td>启用复杂度</td><td>1 行</td><td>~10 行</td><td>启动 MPS daemon</td><td>nvidia-smi 设置</td></tr>
+      <tr><td>典型场景</td><td>同进程内</td><td>同进程内 + 延迟敏感</td><td>多进程共享</td><td>多租户</td></tr>
+    </table>
+
+    <pre><code class="language-cpp">#include &lt;cuda.h&gt;  // driver API
+
+    // 1) 看 GPU 有多少 SM
+    CUdevice dev; cuDeviceGet(&amp;dev, 0);
+    int n_sms;
+    cuDeviceGetAttribute(&amp;n_sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, dev);
+
+    // 2) 创建 "资源描述" — 想要 16 SM
+    CUdevResource sm_resource;
+    cuDeviceGetDevResource(dev, &amp;sm_resource, CU_DEV_RESOURCE_TYPE_SM);
+
+    CUdevResource split[2]; unsigned int n_groups = 1;
+    unsigned int min_sm_count = 16;
+    cuDevSmResourceSplitByCount(split, &amp;n_groups, &amp;sm_resource,
+                                /*remaining=*/&amp;split[1], 0, min_sm_count);
+    // split[0] = 16 SM (给高优 stream), split[1] = 剩下 SM
+
+    // 3) 创建 Green Context
+    CUgreenCtx gc_critical, gc_bulk;
+    CUdevResourceDesc desc1; cuDevResourceGenerateDesc(&amp;desc1, &amp;split[0], 1);
+    cuGreenCtxCreate(&amp;gc_critical, desc1, dev, CU_GREEN_CTX_DEFAULT_STREAM);
+
+    CUdevResourceDesc desc2; cuDevResourceGenerateDesc(&amp;desc2, &amp;split[1], 1);
+    cuGreenCtxCreate(&amp;gc_bulk, desc2, dev, CU_GREEN_CTX_DEFAULT_STREAM);
+
+    // 4) 在 Green Context 上建 stream + launch
+    CUstream s_critical, s_bulk;
+    cuGreenCtxStreamCreate(&amp;s_critical, gc_critical, CU_STREAM_NON_BLOCKING, 0);
+    cuGreenCtxStreamCreate(&amp;s_bulk,     gc_bulk,     CU_STREAM_NON_BLOCKING, 0);
+
+    // 现在: 低延迟请求 → s_critical (永远有 16 SM 待命)
+    //      大 batch → s_bulk (其他 SM)</code></pre>
+
+    <p>验证 Green Context 时，记录 critical kernel 从提交到开始执行的等待时间、bulk kernel 的吞吐损失，以及 SM 分配比例。
+    目标是用 Nsight Systems 证明 critical stream 有独立 SM 资源，而不是只看平均延迟。</p>
+
+    <div class="callout tip">
+      <strong>Nsight Systems 显示 Green Context</strong>：timeline 里每个 GC 一行，可以看到 SM 互不重叠的执行——这是 GC 工作的最强证据。
+      Nsight Compute 的 "Green Context Resources" overview 给 SM bitmask 视图。
+    </div>
+
+    <div class="callout warn">
+      <strong>不是越细越好</strong>：把 SM 切得太碎 → 单个 kernel 可用算力不够，throughput 反降。
+      典型推荐：H100 132 SM 切 16 + 116 或 32 + 100，不要切 8 + 124（critical kernel 用不满 8 SM 时浪费）。
+    </div>
+
+
+    <h3>NVTX 高级用法：colored ranges、payloads、Domain 隔离</h3>
+
+    <p>教程 8.8.2 用了 <code>nvtxRangePushA / Pop</code>。生产代码用得更多的是<strong>带颜色、带 payload、带 domain</strong> 的 v3 API，让 Nsight timeline 直接可读。</p>
+
+    <pre><code class="language-cpp">#include &lt;nvtx3/nvToolsExtCuda.h&gt;
+    #include &lt;nvtx3/nvToolsExt.h&gt;
+
+    // 1) Domain 隔离：把不同模块的 range 染色到不同行
+    nvtxDomainHandle_t dom_attn = nvtxDomainCreateA("Attention");
+    nvtxDomainHandle_t dom_mlp  = nvtxDomainCreateA("MLP");
+
+    // 2) Event attributes：颜色 + payload (用于 timeline 上标 batch_size / seq_len)
+    nvtxEventAttributes_t attr{};
+    attr.version       = NVTX_VERSION;
+    attr.size          = NVTX_EVENT_ATTRIB_STRUCT_SIZE;
+    attr.colorType     = NVTX_COLOR_ARGB;
+    attr.color         = 0xFFFF6B6B;          // 橙红
+    attr.messageType   = NVTX_MESSAGE_TYPE_ASCII;
+    attr.message.ascii = "FlashAttention";
+    attr.payloadType   = NVTX_PAYLOAD_TYPE_UNSIGNED_INT64;
+    attr.payload.ullValue = ((uint64_t)batch_size &lt;&lt; 32) | seq_len;   // 编码 2 个值
+
+    nvtxRangeId_t r = nvtxDomainRangeStartEx(dom_attn, &amp;attr);
+    flash_attention_kernel(...);
+    nvtxDomainRangeEnd(dom_attn, r);</code></pre>
+
+    <p>Pytorch 用户用 <code>torch.cuda.nvtx</code>：</p>
+
+    <pre><code class="language-python">import torch.cuda.nvtx as nvtx
+
+    with nvtx.range("attention", color="red"):
+        out = self.attn(x)
+
+    # 或者带 payload (PyTorch 2.4+):
+    nvtx.range_push(f"decode_step_{step_id}_bsz_{bsz}")
+    forward(...)
+    nvtx.range_pop()</code></pre>
+
+    <table>
+      <tr><th>NVTX 高级特性</th><th>Nsight 里能看到什么</th></tr>
+      <tr><td>Domain</td><td>每 domain 一行，互不干扰</td></tr>
+      <tr><td>Color (ARGB)</td><td>同模块不同颜色（如 attn = 红, MLP = 绿, norm = 蓝）</td></tr>
+      <tr><td>Payload (uint64 / 字符串)</td><td>悬停或导出 csv 时看到具体 batch / seq 值</td></tr>
+      <tr><td>Category</td><td>组里再分类（如 fp16 / fp8 / int4 路径）</td></tr>
+    </table>
+
+    <div class="callout tip">
+      <strong>Triton / CUTLASS profile 神器</strong>：在每个 autotune key 周围加 NVTX range（key 作为 message），
+      跑完 nsys 用 <code>nsys stats --report nvtx_sum</code> 直接出"每个 shape 多少时间"，
+      可以快速筛掉明显差的 tile；最终仍要用独立 benchmark 和端到端 trace 复核。
+    </div>
+
+
+    <h3>Lazy Loading：减少程序启动时间的免费午餐</h3>
+
+    <p>每个 CUDA 程序都要加载 .cubin / .ptx 模块到 GPU。大库（cuBLAS, cuDNN, Triton）可能包含很多 kernel。
+    <strong>Lazy Loading</strong>：等真正用到某个 kernel 时再加载，通常能降低冷启动成本，但第一次触发某个 kernel 会把加载成本推迟到请求路径上。</p>
+
+    <p>CUDA 12.2 起 Linux 默认开启，CUDA 12.3 起 Windows 默认开启。<strong>什么都不用改就生效</strong>—— 只要保证：</p>
+
+    <ol>
+      <li>CUDA Toolkit ≥ 11.7（runtime 静态链入应用）</li>
+      <li>Driver ≥ 515（lazy loading 内核支持）</li>
+    </ol>
+
+    <pre><code class="language-bash"># 显式确认 / 切换
+    export CUDA_MODULE_LOADING=LAZY   # 默认 (12.2+)
+    export CUDA_MODULE_LOADING=EAGER  # 强制全部预加载</code></pre>
+
+    <p>查看是否启用：</p>
+
+    <pre><code class="language-cpp">#include &lt;cuda.h&gt;
+    CUmoduleLoadingMode mode;
+    cuInit(0);
+    cuModuleGetLoadingMode(&amp;mode);
+    printf("Mode: %s\n", mode == CU_MODULE_LAZY_LOADING ? "lazy" : "eager");</code></pre>
+
+    <table>
+      <tr><th>影响维度</th><th>Eager</th><th>Lazy</th></tr>
+      <tr><td>程序启动</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>首次某 kernel 调用</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>稳态性能</td><td>相同</td><td>相同</td></tr>
+      <tr><td>显存占用</td><td>所有 kernel</td><td>仅用到的 kernel</td></tr>
+    </table>
+
+    <h4>三个陷阱</h4>
+
+    <div class="callout danger">
+      <strong>陷阱 1：性能测量包含首次 launch</strong> → 第一次跑 kernel 时可能包含 module load。
+      写 benchmark 必须显式 warmup：
+      <pre><code class="language-cpp">for (int i = 0; i &lt; 3; ++i) my_kernel&lt;&lt;&lt;...&gt;&gt;&gt;(...);  // warmup
+    cudaDeviceSynchronize();
+    // 真正开始计时</code></pre>
+    </div>
+
+    <div class="callout danger">
+      <strong>陷阱 2：启动时吃光显存 → cudaMalloc 失败</strong>。某些 app 启动时 <code>cudaMalloc(全部可用显存)</code>，
+      之后再首次调 kernel 时 driver 想加载 module 但没显存了。解法：用 <code>cudaMallocAsync</code> + 池，给 module 留 100 MB 余量。
+    </div>
+
+    <div class="callout danger">
+      <strong>陷阱 3：并发 kernel 死锁</strong>。如果 kernel A 和 B 之间有跨 kernel 同步且<strong>都没被加载过</strong>，A 等 B 加载、B 等 A 信号 → 死锁。
+      解决：用 <code>cudaFuncGetAttributes(A)</code> + <code>cudaFuncGetAttributes(B)</code> 预触发加载。
+    </div>
+
+
+    <h3>Memory Synchronization Domains：减少 NCCL × 计算的 fence 干扰</h3>
+
+    <p>多卡训练里常见情况：本卡 GPU 做计算 kernel，同时 NCCL kernel 通过 NVLink 与远端通信。
+    两个 kernel 完成时各自要做 memory fence，<strong>fence 可能互相等对方的内存事务</strong>，导致计算 kernel 在通信重叠场景下出现额外等待。</p>
+
+    <p>Hopper（sm_90）起引入 <strong>Memory Synchronization Domain</strong>：每个 kernel launch 标个 domain ID，fence 只等同 domain 的写。</p>
+
+    <table>
+      <tr><th>logical domain</th><th>意义</th><th>典型用户</th></tr>
+      <tr><td><code>cudaLaunchMemSyncDomainDefault</code></td><td>普通计算</td><td>matmul, attention</td></tr>
+      <tr><td><code>cudaLaunchMemSyncDomainRemote</code></td><td>远端访问</td><td>NCCL, NVSHMEM</td></tr>
+    </table>
+
+    <pre><code class="language-cpp">// 给 NCCL kernel 打 remote domain
+    cudaLaunchAttribute attr;
+    attr.id  = cudaLaunchAttributeMemSyncDomain;
+    attr.val.memSyncDomain = cudaLaunchMemSyncDomainRemote;
+
+    cudaLaunchConfig_t cfg{};
+    cfg.gridDim = g; cfg.blockDim = b; cfg.stream = nccl_stream;
+    cfg.attrs = &amp;attr; cfg.numAttrs = 1;
+    cudaLaunchKernelEx(&amp;cfg, ncclAllReduce_kernel, ...);
+
+    // 计算 kernel 用默认 domain — 不用改
+    matmul_kernel&lt;&lt;&lt;g, b, 0, compute_stream&gt;&gt;&gt;(...);</code></pre>
+
+    <p>或者直接给 stream 配 domain map（更省事）：</p>
+
+    <pre><code class="language-cpp">cudaLaunchAttributeValue map{};
+    map.memSyncDomainMap.default_ = 0;       // 计算流走 phys domain 0
+    map.memSyncDomainMap.remote   = 1;       // 通信流走 phys domain 1
+    cudaStreamSetAttribute(nccl_stream, cudaLaunchAttributeMemSyncDomainMap, &amp;map);</code></pre>
+
+    <div class="callout tip">
+      <strong>NCCL 2.16+ 默认自动打 remote tag</strong>。所以升级 NCCL 后，先用 Nsight Systems 确认通信 kernel 与计算 kernel 的 overlap 是否改善，
+      再用端到端 tokens/s 或 step time 做结论。
+    </div>
+
+    <div class="callout warn">
+      <strong>跨 domain 操作必须用 system scope fence</strong>。
+      如果计算 kernel 读到 NCCL kernel 写过的数据，<strong>device-scope atomic / fence 不够</strong>，
+      必须用 <code>atomic_ref&lt;..., thread_scope_system&gt;</code> 或 system-scope fence。
+    </div>
+
+    <h2 id="next" data-section="next">下一章导览</h2>
+    <p>第 9 章进入 LLM 的主计算核心 GEMM，并把手写 kernel 与 NVIDIA 库基线放在同一证据链中。</p>
 
     <nav class="chapter-nav">
       <a class="prev" href="../ch07-reduce/index.html"><span class="label">上一章</span>← 07 · Reduce</a>

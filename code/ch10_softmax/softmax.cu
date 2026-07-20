@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 实现数值稳定的 row-wise softmax
+ * 参数: rows=7, cols=1003（源码内）
+ * 预期输出: stable softmax CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch10-softmax/index.html#stable
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // softmax.cu — numerically stable softmax along the last dim.
 //
@@ -69,8 +76,8 @@ __global__ void softmax_row(const float* x, float* y, int rows, int cols) {
 }
 
 int main(int argc, char** argv) {
-    int rows = arg_int(argc, argv, "rows", 256);
-    int cols = arg_int(argc, argv, "cols", 1024);
+    int rows = arg_int(argc, argv, "rows", 7);
+    int cols = arg_int(argc, argv, "cols", 1003);
     auto hx = make_random(rows * cols, 1, 5.0f);  // 大范围, 测稳定性
     std::vector<float> hy(rows * cols), href(rows * cols);
 
@@ -80,7 +87,7 @@ int main(int argc, char** argv) {
     constexpr int BLOCK = 256;
     GpuTimer t; t.start();
     softmax_row<BLOCK><<<rows, BLOCK>>>(dx.ptr, dy.ptr, rows, cols);
-    t.stop(); KERNEL_CHECK();
+    KERNEL_CHECK(); t.stop();
     dy.copy_to_host(hy.data());
 
     cpu_ref::softmax_lastdim(hx.data(), href.data(), rows, cols);

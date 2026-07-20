@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 补全每线程 4x4 register-tiled GEMM
+ * 参数: --M=37 --N=53 --K=29
+ * 预期输出: 完成后 matmul_2d_tile CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch06-tile/index.html#exercises
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // 练习: 进阶 tiled matmul, 每个 thread 算 4x4 = 16 个 output cell.
 // 思路: BM=BN=64, BK=16; block size 16x16 (每 thread 算 4x4 of C).
 // 这样每 thread 寄存器复用更多, GFLOPS 应能再翻 2-3 倍.
