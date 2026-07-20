@@ -23,7 +23,7 @@
     <h1>第 5 章 · 内存层级</h1>
     <div class="chapter-meta"><span>⏱️ 60 分钟</span><span>🎯 跑出 coalescing 差距</span><span>📂 code/ch05_memory/</span><span>🔥 关键瓶颈章</span></div>
 
-    <h2>学习目标</h2>
+    <h2 id="goals" data-section="goals">学习目标</h2>
     <ul>
       <li>背下 GPU 的内存层级金字塔（register / shared / L1 / L2 / global / host）</li>
       <li>掌握<strong>合并访问</strong>规则：什么样的访问模式能让 warp 一次取够 128B</li>
@@ -31,7 +31,11 @@
       <li>知道 <code>cudaMallocManaged</code>（unified memory）什么时候能用、什么时候坑</li>
     </ul>
 
-    <h2>5.1 内存金字塔</h2>
+    <h2 id="prerequisites" data-section="prerequisites">前置知识</h2>
+    <p>已完成 Ch04，理解 warp、occupancy，以及 host/device 指针和显式数据搬运。</p>
+
+    <h2 id="concepts" data-section="concepts">核心概念</h2>
+    <h3>5.1 内存金字塔</h3>
 <pre class="mermaid">
 graph TD
     R["Registers<br/>~1 cycle, thread 私有<br/>256 KB / SM"]
@@ -57,7 +61,8 @@ graph TD
       <tr><td>Local</td><td>同 global</td><td>—</td><td>寄存器溢出去的</td><td>thread 私有</td></tr>
     </table>
 
-    <h2 id="coalesce">5.2 合并访问 (Memory Coalescing)</h2>
+    <h2 id="code" data-section="code">关键代码</h2>
+    <h3 id="coalesce">5.2 合并访问 (Memory Coalescing)</h3>
     <p>GPU 一次最少读 128B（= 32 个 float = 一个 warp 的份）。如果 warp 内 32 个 lane 恰好访问相邻 32 个 float，硬件合并为<strong>一次内存事务</strong>。如果它们访问跳跃的位置，就需要 32 次独立事务。</p>
 
     <h3>合并 vs 跳访</h3>
@@ -70,17 +75,18 @@ out[i*STRIDE] = in[i*STRIDE];
 // ❌ TRANSPOSED — 经典 row-major 数据按列访问就是 strided
 out[col*M + row] = in[row*N + col];</code></pre>
 
-    <p>跑 <a href="../../code/ch05_memory/coalesce_vs_strided.cu">coalesce_vs_strided.cu</a>（T4 典型）：</p>
+    <p>跑 <a href="../../code/ch05_memory/coalesce_vs_strided.cu">coalesce_vs_strided.cu</a>，在你的目标 GPU 上填这张表：</p>
     <table>
-      <tr><th>Pattern</th><th>时间</th><th>有效带宽</th><th>vs peak (~300 GB/s)</th></tr>
-      <tr><td>coalesced (stride=1)</td><td>0.85 ms</td><td>~158 GB/s</td><td>~50%</td></tr>
-      <tr><td>strided 2</td><td>1.42 ms</td><td>~94 GB/s</td><td>~30%</td></tr>
-      <tr><td>strided 8</td><td>3.91 ms</td><td>~34 GB/s</td><td>~11%</td></tr>
-      <tr><td>strided 32</td><td>14.0 ms</td><td>~9 GB/s</td><td>~3%</td></tr>
+      <tr><th>Pattern</th><th>时间</th><th>有效带宽</th><th>vs measured peak</th></tr>
+      <tr><td>coalesced (stride=1)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>strided 2</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>strided 8</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>strided 32</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
     </table>
 
     <div class="callout danger">
-      <strong>影响有多大？</strong> stride=32 时实际带宽掉到 1/16。这就是为什么 row-major 矩阵<strong>按列访问</strong>会让 kernel 慢一个数量级。LLM 里 KV cache 布局选择直接影响这个。
+      <strong>影响有多大？</strong> stride 越大，warp 内请求会被拆成更多 memory transaction，实际带宽通常显著下降。
+      这就是为什么 row-major 矩阵<strong>按列访问</strong>容易让 kernel 变成访存瓶颈。LLM 里 KV cache 布局选择直接影响这个。
     </div>
 
     <h2 id="shared">5.3 Shared Memory: 片上 SRAM</h2>
@@ -137,14 +143,20 @@ for (int k = 0; k &lt; 16; ++k) acc += c_coeff[k] * x;</code></pre>
       <li>unified / zero-copy 仅用于原型，不要在性能敏感路径用。</li>
     </ul>
 
-    <h2>5.6 自检</h2>
+    <h2 id="output" data-section="output">运行结果</h2>
+    <p>运行本章四个示例，先验证输出，再记录不同 stride、内存模式和 shared-memory 路径的实际带宽。</p>
+
+    <h2 id="performance" data-section="performance">性能数据</h2>
+    <div class="callout warn"><strong>⚠️ 需 GPU 验证：</strong>不同 GPU 与传输规模不可直接横比；仓库统一结果表暂记为 <code>TODO(on GPU)</code>。</div>
+
+    <h2 id="checklist" data-section="checklist">自检清单</h2>
     <details><summary>Q1: 我看到 Nsight 报告 "Memory Throughput 90%"，但只跑出理论带宽的 30%，怎么回事？</summary><p>Nsight 报的 % 是相对你<strong>当前 kernel</strong> 内存子系统的利用率，不是相对硬件 peak。Roofline 视图才能看出离 peak 多远。常见原因：访问 strided（事务多）、L2 命中差（重复访问相隔太远）。</p></details>
     <details><summary>Q2: <code>__shared__ float arr[256]</code> 和 <code>__shared__ float arr[]</code> 区别？</summary><p>第一个是静态 (编译期定大小，48 KB 上限)。第二个是动态 (运行期 launch 时定，可到 192 KB 上限但要 <code>cudaFuncSetAttribute</code> 解锁)。</p></details>
-    <details><summary>Q3: 为什么 stride=2 还能跑 ~94 GB/s，没掉一半？</summary><p>L2 / texture cache 命中——你只用了一半数据但事务仍带回 128B，下次正好用到。stride 大到访问超出 cache line 才会断崖式下降。</p></details>
+    <details><summary>Q3: 为什么 stride=2 不一定刚好掉一半？</summary><p>L2 / texture cache 命中会改变结果：你只用了一半数据但事务仍带回 128B，下次可能正好用到。stride 大到访问超出 cache line 后才会断崖式下降。</p></details>
     <details><summary>Q4: 寄存器太多会怎样？</summary><p>编译器先 spill 到 local memory（其实是 global memory 私有分区，奇慢）。Nsight 看 "Stack Frame Spill" 行。控制方法：用 <code>-maxrregcount=N</code> 强制上限，或者重构 kernel 减少活跃变量。</p></details>
     <details><summary>Q5: HBM 和 GDDR 啥区别？</summary><p>都是显存。HBM 用 3D 堆叠 + 宽位 (1024-8192 bit)，带宽超高 (1-3 TB/s)，数据中心卡 (A100/H100/MI300) 用。GDDR (GDDR6/6X/7) 位宽 256-384 bit，带宽 500-1000 GB/s，消费级 (RTX 30/40/50) 用。架构差距决定了为什么 H100 推理吞吐远高于 RTX 4090。</p></details>
 
-    <h2>5.7 练习</h2>
+    <h2 id="exercises" data-section="exercises">练习题</h2>
     <ol>
       <li>修 <a href="../../code/ch05_memory/exercises/01_coalesce_starter.cu">01_coalesce_starter.cu</a>：调换 row/col indexing 让 copy 变 coalesced。</li>
       <li>用 <code>shared_demo.cu</code> 改成把 256 个 float 求<strong>最大值</strong>而不是和。</li>
@@ -208,7 +220,7 @@ __pipeline_memcpy_async(&amp;smem[i], &amp;gmem[i], sizeof(float4));
 __pipeline_commit();
 __pipeline_wait_prior(0);</code></pre>
 
-    <p>典型加速：在 GEMM mainloop 里配 double-buffer，能让 HBM 加载和 compute 完全 overlap，整体 +20-40%。</p>
+    <p>收益要用 Nsight 验证：在 GEMM mainloop 里配 double-buffer 后，重点看 HBM 加载是否与 compute 重叠、<code>Long Scoreboard</code> 是否下降、Tensor Core 是否更连续地工作。不同 tile、寄存器压力和硬件代际下，端到端提升差异很大。</p>
 
     <h3>5.8.3 cudaMemPrefetchAsync — Unified Memory 的正确姿势</h3>
 
@@ -310,15 +322,15 @@ graph TD
     <p>LLM 推理的最大显存怪兽是 KV cache。2024-2026 出现了五种主流压缩思路：</p>
 
     <table>
-      <tr><th>算法</th><th>思路</th><th>显存节省</th><th>精度损失</th></tr>
-      <tr><td><strong>KV cache 量化</strong> (KIVI, KV-quant)</td><td>fp16 → int4 / int2</td><td>4-8×</td><td>&lt; 0.5 PPL</td></tr>
-      <tr><td><strong>Token 选择性丢弃</strong> (H2O, SnapKV, StreamingLLM)</td><td>只留"重要"或"最近" token 的 KV</td><td>2-10×</td><td>0.5-2 PPL</td></tr>
-      <tr><td><strong>层间共享</strong> (CLA, You Only Cache Once)</td><td>多层共享同一个 KV</td><td>2-4×</td><td>需重训</td></tr>
-      <tr><td><strong>Multi-head Latent Attn (MLA)</strong> (DeepSeek-V2/V3)</td><td>Q/K/V 投影到低维潜空间</td><td>~7× (DeepSeek 实测)</td><td>无损 / 改进</td></tr>
-      <tr><td><strong>分页 + 前缀共享</strong> (PagedAttention + RadixAttention)</td><td>多请求共享公共 prompt 的 KV</td><td>2-5×（依赖请求）</td><td>无损</td></tr>
+      <tr><th>算法</th><th>思路</th><th>节省来源</th><th>验证项</th></tr>
+      <tr><td><strong>KV cache 量化</strong> (KIVI, KV-quant)</td><td>fp16 → int4 / int2</td><td>每 token 字节下降</td><td>PPL / 业务指标 + TODO(on GPU)</td></tr>
+      <tr><td><strong>Token 选择性丢弃</strong> (H2O, SnapKV, StreamingLLM)</td><td>只留"重要"或"最近" token 的 KV</td><td>保留 token 数下降</td><td>长上下文准确率 + TODO(on GPU)</td></tr>
+      <tr><td><strong>层间共享</strong> (CLA, You Only Cache Once)</td><td>多层共享同一个 KV</td><td>跨层 KV 冗余下降</td><td>通常需要训练侧配合</td></tr>
+      <tr><td><strong>Multi-head Latent Attn (MLA)</strong> (DeepSeek-V2/V3)</td><td>Q/K/V 投影到低维潜空间</td><td>模型结构性压缩</td><td>由模型架构决定，推理侧不可随意改</td></tr>
+      <tr><td><strong>分页 + 前缀共享</strong> (PagedAttention + RadixAttention)</td><td>多请求共享公共 prompt 的 KV</td><td>内部碎片和重复前缀下降</td><td>trace 命中率 + KV pool 压力</td></tr>
     </table>
 
-    <p><strong>实战组合</strong>：vLLM 默认用 PagedAttention + 可选 fp8/int4 KV 量化；SGLang 加上 RadixAttention；DeepSeek-V3 / V2 用 MLA + paged + fp8。三者叠加把 Llama-7B 长 context 推理的 KV 显存从 GB 级降到 100 MB 级。</p>
+    <p><strong>实战组合</strong>：vLLM 默认用 PagedAttention + 可选 fp8/int4 KV 量化；SGLang 加上 RadixAttention；DeepSeek-V3 / V2 用 MLA + paged + fp8。多种技术叠加后，KV 显存从“按最大长度预留”转为“按真实 token 与共享前缀付费”，实际节省幅度必须按模型结构、上下文长度和请求分布测算。</p>
 
     <h3>5.9.3 PagedAttention 与显存碎片化的"解药"</h3>
 
@@ -338,7 +350,7 @@ float* w; cudaMallocManaged(&amp;w, 600 * (1u &lt;&lt; 30));   // 600 GB 模型�
 // w 落在 Grace LPDDR5X (480 GB), 由 NVLink-C2C 让 GPU 访问
 // 比起 fp4 量化, 这种"显存外溢"对精度敏感模型更友好</code></pre>
 
-    <p>典型用例：DeepSeek-V3 671B 在 GH200 上推理，权重一部分驻留 GPU HBM，一部分常驻 Grace LPDDR5X，按需走 C2C。</p>
+    <p>典型用例是超大模型的混合内存推理：热权重和当前层激活尽量驻留 GPU HBM，冷权重、长尾 KV 或可重取数据放在 Grace 内存侧，按需通过 C2C 访问。是否划算取决于访问频率和重算成本。</p>
 
     <h3>5.9.5 显存优化的 2026 工业组合</h3>
 
@@ -346,14 +358,14 @@ float* w; cudaMallocManaged(&amp;w, 600 * (1u &lt;&lt; 30));   // 600 GB 模型�
 
 <pre><code>1. fp8 / fp4 量化权重     → 权重显存减半到 1/4
 2. fp8 KV cache           → KV 显存减半
-3. PagedAttention         → 显存利用率 40% → 90%+
+3. PagedAttention         → 降低按 T_max 预分配造成的内部碎片
 4. RadixAttention 前缀共享  → 多请求公共部分一份 KV
 5. MLA 或 GQA             → KV head 维度压缩 (模型架构层面)
 6. Stream-K + Stream-P    → batch 间显存峰值降低
 7. cudaMallocAsync 内存池  → 减少碎片
 8. NVLink-C2C 外溢 (GH200) → 大模型放得下
 
-效果: 单卡 (80GB HBM) 服务 70B fp4 模型, 同时 batch=64 并发
+效果: 能否单卡服务 70B 级模型取决于量化格式、KV 长度、batch、并发调度和权重常驻策略
 </code></pre>
 
     <h3>5.9.6 CUDA 12.6+ 内存子系统改进</h3>
@@ -364,13 +376,504 @@ float* w; cudaMallocManaged(&amp;w, 600 * (1u &lt;&lt; 30));   // 600 GB 模型�
       <li><strong>Tensor Memory Accelerator (TMA)</strong> 在 Blackwell 上更强：单指令 multicast 到 cluster 内多个 block 的 shared</li>
     </ul>
 
-    <h2>5.10 常见坑</h2>
+    <h2 id="pitfalls" data-section="pitfalls">常见坑</h2>
     <ul>
       <li>shared mem 数组开太大 → kernel launch 失败 <code>too many resources requested</code></li>
       <li>少写 <code>__syncthreads</code> → kernel 输出"几乎对"但偶尔错，race condition</li>
       <li><code>__constant__</code> 数组太大 → 编译报错 <code>maximum constant size exceeded</code></li>
       <li>kernel 内 <code>printf</code> + 大量数据 → 缓冲区溢出, 输出截断</li>
     </ul>
+
+    <h2 id="official-guide">5.11 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+        <p class="chapter-meta-sub">L1/Shared Carveout、DSMEM、Hints API、Pinned Memory、内存池</p>
+        <div class="callout research">
+          <strong>本节定位</strong>：把 NVIDIA 官方
+          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
+          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+        </div>
+
+    <h3 id="hierarchy-numbers">跨代 GPU 内存层级数字一览</h3>
+
+    <p>选 kernel 优化方向之前先看你的硬件落在哪一格：</p>
+
+    <table>
+      <tr><th>层级</th><th>V100 (sm_70)</th><th>A100 (sm_80)</th><th>H100 (sm_90)</th><th>B200 (sm_100)</th></tr>
+      <tr><td>Register file / SM</td><td>256 KB</td><td>256 KB</td><td>256 KB</td><td>256 KB</td></tr>
+      <tr><td>Shared + L1 / SM</td><td>128 KB</td><td>192 KB</td><td>228 KB</td><td>228 KB</td></tr>
+      <tr><td>Shared per block 上限</td><td>96 KB</td><td>164 KB</td><td>228 KB</td><td>228 KB</td></tr>
+      <tr><td><strong>Tensor Memory / SM</strong></td><td>—</td><td>—</td><td>—</td><td><strong>256 KB</strong></td></tr>
+      <tr><td>L2 cache (全卡)</td><td>6 MB</td><td>40 MB</td><td>50 MB</td><td>~80 MB（est.）</td></tr>
+      <tr><td>HBM 容量</td><td>16 / 32 GB</td><td>40 / 80 GB</td><td>80 GB (H100) / 141 GB (H200)</td><td>192 GB</td></tr>
+      <tr><td>HBM 带宽</td><td>0.9 TB/s</td><td>1.6-2.0 TB/s</td><td>3.4 TB/s</td><td>8 TB/s</td></tr>
+      <tr><td>NVLink 带宽</td><td>300 GB/s</td><td>600 GB/s</td><td>900 GB/s</td><td>1800 GB/s</td></tr>
+      <tr><td>PCIe 带宽 (双向)</td><td>32 GB/s (Gen3 x16)</td><td>64 GB/s (Gen4 x16)</td><td>128 GB/s (Gen5 x16)</td><td>128 GB/s (Gen5 x16)</td></tr>
+    </table>
+
+    <p>典型<strong>延迟</strong>（周期数，跨代基本不变）：</p>
+
+    <table>
+      <tr><th>层级</th><th>延迟（cycles）</th><th>说明</th></tr>
+      <tr><td>Register</td><td>1</td><td>back-to-back FMA 即可消化</td></tr>
+      <tr><td>Tensor Memory (Blackwell)</td><td>~5</td><td>仅 MMA accumulator 用</td></tr>
+      <tr><td>Shared / L1 hit</td><td>~30</td><td>warp 切换轻松隐藏</td></tr>
+      <tr><td>L2 hit</td><td>~200</td><td>需要 ~7 warp 同时在等</td></tr>
+      <tr><td>HBM / L2 miss</td><td>400-700</td><td>需 ~16 warp 才能隐藏</td></tr>
+      <tr><td>PCIe (host)</td><td>~50 000</td><td>kernel 内访问永远禁忌</td></tr>
+      <tr><td>NVLink-C2C (GH200)</td><td>~1 000</td><td>per cache line, hardware coherent</td></tr>
+    </table>
+
+    <div class="callout">
+      <strong>L2 容量决定 LLM 推理什么？</strong> KV cache 的工作集如果能塞进 L2，<code>QK^T</code> 重复访问 K 就是 L2 hit (~200 cyc)；否则每次 HBM (~500 cyc)。H100 的 50 MB L2 能装下 batch=1, n_layer=80, head_dim=128 的部分 KV，但 batch=32 直接 spill 回 HBM——这就是为什么 long context 推理 H100 比 V100 快远超 HBM 带宽比。
+    </div>
+
+
+    <h3 id="carveout">L1 / Shared 切片配置 — 解锁 48 KB 以上 shared</h3>
+
+    <p>从 Volta 起，L1 和 shared memory 共用同一块物理 SRAM（"unified data cache"）。CUDA 让你 per-kernel 调整两者比例：</p>
+
+    <table>
+      <tr><th>架构</th><th>Unified cache / SM</th><th>可选 shared 上限</th><th>默认 shared</th></tr>
+      <tr><td>Volta sm_70</td><td>128 KB</td><td>0 / 8 / 16 / 32 / 64 / 96 KB</td><td>96 KB</td></tr>
+      <tr><td>Turing sm_75</td><td>96 KB</td><td>0 / 32 / 64 KB</td><td>64 KB</td></tr>
+      <tr><td>Ampere sm_80</td><td>192 KB</td><td>0 / 8 / 16 / 32 / 64 / 100 / 132 / 164 KB</td><td>164 KB</td></tr>
+      <tr><td>Hopper sm_90</td><td>228 KB</td><td>0 / 8 / 16 / 32 / 64 / 100 / 132 / 164 / 196 / 228 KB</td><td>228 KB</td></tr>
+    </table>
+
+    <h4>API 调用模式</h4>
+
+    <pre><code class="language-cpp">__global__ void my_big_shared_kernel(float* x) {
+        extern __shared__ float buf[];   // 动态 shared, 大小在 launch 时给
+        // ...
+    }
+
+    int main() {
+        // 1) 申请超过默认的 shared 大小 (例: A100 上想用 96 KB)
+        int maxbytes = 96 * 1024;
+        cudaFuncSetAttribute(my_big_shared_kernel,
+                             cudaFuncAttributeMaxDynamicSharedMemorySize,
+                             maxbytes);
+
+        // 2) 偏好 shared 多一点 / L1 多一点 (driver 把它当 hint)
+        cudaFuncSetAttribute(my_big_shared_kernel,
+                             cudaFuncAttributePreferredSharedMemoryCarveout,
+                             cudaSharedmemCarveoutMaxShared);   // 或一个 0-100 整数百分比
+
+        // 3) launch 时第三个参数 = 动态 shared 字节数
+        my_big_shared_kernel&lt;&lt;&lt;grid, block, maxbytes&gt;&gt;&gt;(x);
+    }
+    </code></pre>
+
+    <p>三个 carveout 常量：</p>
+    <ul>
+      <li><code>cudaSharedmemCarveoutDefault</code> — driver 自己挑</li>
+      <li><code>cudaSharedmemCarveoutMaxL1</code> — 给 L1 越多越好</li>
+      <li><code>cudaSharedmemCarveoutMaxShared</code> — 给 shared 越多越好</li>
+    </ul>
+
+    <div class="callout warn">
+      <strong>陷阱 1：超过 48 KB 必须用动态 shared</strong>。静态 <code>__shared__ float buf[16384]</code>（= 64 KB）会编译失败。改写成 <code>extern __shared__ float buf[];</code> + launch 时第三个参数。
+      <br><br>
+      <strong>陷阱 2：driver 可能改你设的值</strong>。如果你设 carveout = MaxShared 但 kernel 实际 shared 用量很小，driver 会反过来给 L1 更多空间——所以 carveout 只是 hint，不是硬性约束。要硬性约束用废弃的 <code>cudaFuncSetCacheConfig</code>（不推荐，会引发 kernel 切换时序列化）。
+    </div>
+
+    <p><strong>FlashAttention 在 A100 上的典型配置</strong>：用 <code>MaxDynamicSharedMemorySize = 100 KB</code> + <code>CarveoutMaxShared</code>，把整个 KQ block + V tile 都放 shared，几乎不依赖 L1。Hopper 上进一步用 228 KB 全 shared 跑更大的 head_dim。</p>
+
+
+    <h3 id="const-tex">Constant cache 内部行为与 texture 简介</h3>
+
+    <h4>Constant cache 真正的"广播"</h4>
+
+    <p>Constant memory 总容量 64 KB（全 GPU 共享），每 SM 上有 ~8 KB 的 <strong>constant cache</strong>。它的硬件特性：</p>
+
+    <table>
+      <tr><th>warp 内 32 lane 的访问模式</th><th>事务数</th><th>延迟</th></tr>
+      <tr><td>全 lane 读<u>同一个</u>地址</td><td>1</td><td>~ register (硬件自动广播)</td></tr>
+      <tr><td>16 lane 读 addr A, 16 lane 读 addr B</td><td>2</td><td>~30 cycle (两次串行)</td></tr>
+      <tr><td>32 lane 读 32 个不同地址</td><td>32</td><td>序列化, &gt; global memory!</td></tr>
+    </table>
+
+    <p>所以 constant memory <strong>只在"全 warp 读相同标量"</strong>这一个场景下有优势。RoPE 系数、attention scale 因子、batchnorm 的 affine 系数都是好用例；如果 LUT 大到要按 lane 取不同元素，立刻退化到比 global 慢。</p>
+
+    <h4>Texture / Surface（仅简介）</h4>
+
+    <p>texture memory 是为图形渲染设计的，对 CUDA 程序员意味着：</p>
+    <ul>
+      <li><strong>Spatial locality cache</strong>：2D / 3D 块化缓存，对"邻近像素一起读"友好</li>
+      <li><strong>硬件线性插值</strong>：<code>tex2D&lt;float&gt;(t, 1.5f, 2.5f)</code> 直接返回 4 个像素的双线性插值</li>
+      <li><strong>边界处理</strong>：超出边界自动 clamp / wrap / mirror，无需写 if</li>
+      <li><strong>归一化坐标</strong>：用 0-1 而不是 0-N，渲染常用</li>
+    </ul>
+
+    <p>LLM 推理几乎用不到 texture——transformer 全是 1D 向量和 2D 矩阵的"按规则读"，spatial locality 帮不上。但你看 stable diffusion 的 VAE decoder、ControlNet 的 image warping 仍然有 <code>cudaTextureObject_t</code>，知道存在即可。</p>
+
+    <pre><code class="language-cpp">// 用 cuda runtime 创建 texture object (现代 API, CUDA 5.0+)
+    cudaResourceDesc resDesc = {};
+    resDesc.resType = cudaResourceTypeLinear;
+    resDesc.res.linear.devPtr = d_data;
+    resDesc.res.linear.desc = cudaCreateChannelDesc&lt;float&gt;();
+    resDesc.res.linear.sizeInBytes = N * sizeof(float);
+
+    cudaTextureDesc texDesc = {};
+    texDesc.readMode = cudaReadModeElementType;
+
+    cudaTextureObject_t tex;
+    cudaCreateTextureObject(&amp;tex, &amp;resDesc, &amp;texDesc, nullptr);
+
+    // kernel 内: tex1Dfetch&lt;float&gt;(tex, i);
+    </code></pre>
+
+
+    <h3 id="dsmem">Distributed Shared Memory (DSMEM) — Hopper 新增内存空间</h3>
+
+    <h4>5.5.1.1 Thread Block Cluster 概念</h4>
+
+    <p>Hopper (sm_90) 在 grid → block → warp → thread 之间插了一层：<strong>cluster</strong>。一个 cluster = 2~16 个 thread block，它们<strong>保证被同时调度到同一个 GPC（GPU Processing Cluster，含若干物理相邻的 SM）</strong>上。同一 cluster 内的所有 block 可以：</p>
+
+    <ol>
+      <li><strong>互相访问对方的 shared memory</strong>（distributed shared memory, DSMEM）</li>
+      <li>共享同一个硬件 barrier（cluster-scope barrier）</li>
+      <li>通过 TMA multicast 一次性把 global memory 数据写进 cluster 内多个 block 的 shared</li>
+    </ol>
+
+    <pre class="mermaid">
+    graph TB
+        subgraph GPC["GPC (GPU Processing Cluster, 含 8-16 个相邻 SM)"]
+            subgraph C["Thread Block Cluster (sm_90+)"]
+                B0["Block 0\nshared mem"]
+                B1["Block 1\nshared mem"]
+                B2["Block 2\nshared mem"]
+                B3["Block 3\nshared mem"]
+                B0 &lt;--&gt; B1
+                B0 &lt;--&gt; B2
+                B0 &lt;--&gt; B3
+            end
+        end
+        style C fill:#f3f1e8,stroke:#8b1538
+    </pre>
+
+    <h4>5.5.1.2 启动一个带 cluster 的 kernel</h4>
+
+    <pre><code class="language-cpp">// kernel 声明: 用 __cluster_dims__ 编译期固定 cluster 形状
+    __global__ void __cluster_dims__(2, 2, 1) cluster_kernel(/*...*/) {
+        namespace cg = cooperative_groups;
+        auto cluster = cg::this_cluster();
+        auto block   = cg::this_thread_block();
+
+        extern __shared__ float smem[];      // 本 block 的 shared
+        smem[threadIdx.x] = some_value;
+        cluster.sync();                       // 等 cluster 内所有 block 都填好
+
+        // 拿到 cluster 内 block 1 的 shared mem 指针
+        float* peer_smem = cluster.map_shared_rank(smem, /*peer_block_rank=*/1);
+        float v = peer_smem[threadIdx.x];     // 直接读对面 block 的 shared!
+    }
+
+    // host: launch 时也要带 cluster 配置 (runtime API)
+    cudaLaunchConfig_t config = {0};
+    config.gridDim = dim3(8, 1, 1);
+    config.blockDim = dim3(128, 1, 1);
+    config.dynamicSmemBytes = 16384;
+
+    cudaLaunchAttribute attrs[1];
+    attrs[0].id = cudaLaunchAttributeClusterDimension;
+    attrs[0].val.clusterDim = {2, 2, 1};      // 4-block cluster
+    config.attrs = attrs;
+    config.numAttrs = 1;
+
+    cudaLaunchKernelEx(&amp;config, cluster_kernel, /*args*/);
+    </code></pre>
+
+    <h4>5.5.1.3 用什么场景？</h4>
+
+    <ul>
+      <li><strong>FlashAttention v3</strong>：在 cluster 内多个 block 间共享 K / V tile，跨 block 复用可减少重复 HBM 读取；实际比例用 NCU memory workload 统计</li>
+      <li><strong>GEMM split-K</strong>：cluster 内每个 block 算 K 维度的一部分，最后通过 DSMEM accumulate</li>
+      <li><strong>TMA multicast</strong>：sm_90a 上 1 条 TMA 指令把 global tile 同时写到 cluster 内所有 block 的 shared，省 N-1 次 HBM 读</li>
+    </ul>
+
+    <h4>5.5.1.4 查询当前 kernel 可支持的最大 cluster 大小</h4>
+
+    <pre><code class="language-cpp">// 不同 SM 占用情况下能装下的最大 cluster
+    int max_cluster_size;
+    cudaOccupancyMaxPotentialClusterSize(
+        &amp;max_cluster_size, cluster_kernel, &amp;config);
+
+    // 同时能并发跑多少个该尺寸的 cluster
+    int max_active_clusters;
+    cudaOccupancyMaxActiveClusters(
+        &amp;max_active_clusters, cluster_kernel, &amp;config);
+    </code></pre>
+
+    <div class="callout warn">
+      <strong>⚠️ 限制</strong>：cluster 是 sm_90+ 独有；&lt; sm_90 上 <code>cluster.size() == 1</code>，cluster API 自动退化为单 block。<strong>Portable cluster size 上限是 8</strong>，更大需要 <code>cudaFuncAttributeNonPortableClusterSizeAllowed</code> 显式打开（牺牲跨架构二进制兼容）。
+    </div>
+
+
+    <h3 id="memadvise">cudaMemAdvise — Unified memory 性能调优三件套</h3>
+
+    <p>5.8.3 的 prefetch 只是"把数据搬过去"。真正控制 unified memory 行为的是 <code>cudaMemAdvise</code> 提供的<strong>三种持久 hints</strong>，配合 prefetch 一起用：</p>
+
+    <table>
+      <tr><th>Advise 常量</th><th>含义</th><th>典型场景</th></tr>
+      <tr><td><code>cudaMemAdviseSetReadMostly</code></td><td>这块内存几乎只读，少写</td><td>权重数据、embedding 表</td></tr>
+      <tr><td><code>cudaMemAdviseSetPreferredLocation</code></td><td>偏好驻留在指定设备</td><td>大模型权重钉在 GPU</td></tr>
+      <tr><td><code>cudaMemAdviseSetAccessedBy</code></td><td>该设备会频繁访问 → 预先建立映射，避免 page fault</td><td>多 GPU 读同一份数据</td></tr>
+    </table>
+
+    <h4>5.8.7.1 三种 hints 的实际效果</h4>
+
+    <pre><code class="language-cpp">// 场景: 共享只读权重, CPU 偶尔更新, GPU 0/1 都要高速读
+    float* w;
+    size_t bytes = 4ULL * (1u &lt;&lt; 30);   // 4 GB
+    cudaMallocManaged(&amp;w, bytes);
+    init_on_host(w, bytes);
+
+    // (1) 标记 "ReadMostly" → driver 会在每个 device 上各放一份只读副本
+    cudaMemLocation gpu0 = {.type = cudaMemLocationTypeDevice, .id = 0};
+    cudaMemAdvise(w, bytes, cudaMemAdviseSetReadMostly, gpu0);
+
+    // (2) preferred location = GPU 0
+    cudaMemAdvise(w, bytes, cudaMemAdviseSetPreferredLocation, gpu0);
+
+    // (3) 告诉系统 GPU 1 也会读 → 预建映射
+    cudaMemLocation gpu1 = {.type = cudaMemLocationTypeDevice, .id = 1};
+    cudaMemAdvise(w, bytes, cudaMemAdviseSetAccessedBy, gpu1);
+
+    // (4) 真正物理 prefetch 到 GPU 0
+    cudaMemPrefetchAsync(w, bytes, gpu0, /*flags=*/0, stream);
+
+    // 现在两张 GPU 都能高速读 w, 无 page fault
+    my_kernel&lt;&lt;&lt;..., stream&gt;&gt;&gt;(w);
+    </code></pre>
+
+    <h4>5.8.7.2 重要陷阱：避免 host 频繁写 GPU-resident 内存</h4>
+
+    <p>PDF §4.1.1.2.8 强调一个反直觉：</p>
+
+    <blockquote>
+      如果 unified memory 物理上在 GPU 上，CPU 写它时会触发<strong>整个 cache line 先从 GPU 读到 CPU cache，CPU 写完再传回 GPU</strong>。频繁小量写效率极低。
+    </blockquote>
+
+    <p>正确做法：把要 host 频繁写的小变量 <strong>preferred location 设为 host</strong>，让 GPU 跨 NVLink-C2C 去读：</p>
+
+    <pre><code class="language-cpp">int* control_flag;       // 主机准备频繁更新的小标志
+    cudaMallocManaged(&amp;control_flag, sizeof(int));
+
+    cudaMemLocation host = {.type = cudaMemLocationTypeHost};
+    cudaMemAdvise(control_flag, sizeof(int),
+                  cudaMemAdviseSetPreferredLocation, host);
+    cudaMemAdvise(control_flag, sizeof(int),
+                  cudaMemAdviseSetAccessedBy, host);
+
+    for (int i = 0; i &lt; N; ++i) {
+        *control_flag = i;                                  // 直接写 CPU 内存, 快
+        poll_kernel&lt;&lt;&lt;...&gt;&gt;&gt;(control_flag);                 // GPU 跨 C2C 读
+        cudaDeviceSynchronize();
+    }
+    </code></pre>
+
+    <h4>5.8.7.3 查询当前内存范围的属性</h4>
+
+    <pre><code class="language-cpp">// 查这块内存现在 preferred location 是谁
+    cudaMemLocationType locType;
+    cudaMemRangeGetAttribute(&amp;locType, sizeof(locType),
+                              cudaMemRangeAttributePreferredLocationType,
+                              w, bytes);
+
+    // 查上一次 prefetch 到的位置
+    int last_loc;
+    cudaMemRangeGetAttribute(&amp;last_loc, sizeof(last_loc),
+                              cudaMemRangeAttributeLastPrefetchLocationId,
+                              w, bytes);
+    </code></pre>
+
+    <div class="callout">
+      <strong>性能 hint 的 hint</strong>：PDF 反复强调"hint 只在能提升性能时使用——错用会更慢"。在 GH200 / GB200 上 hints 收益最大（NVLink-C2C 让 host-device 之间真正高速）；在没有硬件一致性的旧平台上，hints 主要降低 page fault 频率，但抵不过 hint 自身的开销时反而拖累。先 measure，再 hint。
+    </div>
+
+
+    <h3 id="pinned">Pinned / mapped memory 完整 API</h3>
+
+    <p>5.5 节给了三种分配的速查表。这里展开 host 端 page-locked memory 的细节——这是 H2D / D2H 异步 overlap、CPU-GPU 双工管道的基石。</p>
+
+    <h4>5.8.8.1 三种创建 pinned memory 的 API</h4>
+
+    <table>
+      <tr><th>API</th><th>分配新内存？</th><th>典型用途</th></tr>
+      <tr><td><code>cudaMallocHost(&amp;p, n)</code></td><td>是</td><td>简单：分配 + 锁页一步到位</td></tr>
+      <tr><td><code>cudaHostAlloc(&amp;p, n, flags)</code></td><td>是</td><td>带 flags 的强化版（mapped / portable / write-combined）</td></tr>
+      <tr><td><code>cudaHostRegister(p, n, flags)</code></td><td>否</td><td>把<strong>已分配</strong>的内存（malloc / mmap 出来的）锁页</td></tr>
+    </table>
+
+    <h4>5.8.8.2 cudaHostAlloc 的 flags</h4>
+
+    <pre><code class="language-cpp">void* p;
+
+    // (1) 默认: 仅 host 可访问, 适合作 H2D async copy 的源
+    cudaHostAlloc(&amp;p, n, cudaHostAllocDefault);
+
+    // (2) portable: 多 GPU context 都能看到 (默认只 alloc 时 current context 能看)
+    cudaHostAlloc(&amp;p, n, cudaHostAllocPortable);
+
+    // (3) mapped: GPU 可以直接通过 PCIe 访问（zero-copy）
+    //    适合: 单次小数据传输, 或 GPU 偶尔 poll host 标志
+    //    不适合: 性能关键路径——每次访问走 PCIe, 比 HBM 慢 1000x
+    cudaHostAlloc(&amp;p, n, cudaHostAllocMapped);
+    void* d_p;
+    cudaHostGetDevicePointer(&amp;d_p, p, 0);  // 拿到对应的设备端指针
+
+    // (4) write-combined: 给 CPU 写、GPU 读的 buffer
+    //    CPU 写性能高 (不走 cache, 直接 burst)
+    //    但 CPU 读会奇慢 (cache miss + 走总线)
+    cudaHostAlloc(&amp;p, n, cudaHostAllocWriteCombined);
+
+    // 组合: 异步源 + 多 device 可见 + write-combined
+    cudaHostAlloc(&amp;p, n,
+        cudaHostAllocPortable | cudaHostAllocWriteCombined);
+    </code></pre>
+
+    <h4>5.8.8.3 为什么 pinned 才能异步？</h4>
+
+    <p>普通 <code>malloc</code> 出来的内存可能被 OS 换出到磁盘 (swap)。CUDA 做 H2D 的时候必须保证物理地址稳定，所以：</p>
+
+    <ul>
+      <li><strong>非 pinned</strong>：driver 先把数据 staging 到内部 pinned buffer（一次额外 memcpy），<u>然后</u>才 DMA 到 device。<strong><code>cudaMemcpyAsync</code> 在非 pinned 上行为退化为同步</strong></li>
+      <li><strong>pinned</strong>：driver 直接发 DMA，CPU 不参与，可以与 kernel 并行</li>
+    </ul>
+
+    <p>throughput 差别请在目标机器上测，尤其要记录 PCIe/NVLink 拓扑、NUMA 绑定、传输大小和是否与 kernel overlap：</p>
+
+    <table>
+      <tr><th>方式</th><th>带宽</th><th>vs measured peak</th></tr>
+      <tr><td><code>cudaMemcpy</code> + malloc 内存</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td><code>cudaMemcpy</code> + pinned</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td><code>cudaMemcpyAsync</code> + pinned + 计算 overlap</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+    </table>
+
+    <h4>5.8.8.4 pinned memory 的代价</h4>
+
+    <div class="callout warn">
+      <strong>慎用 cudaMallocHost 当成"更快的 malloc"</strong>：
+      <ul>
+        <li>占用真实物理内存（无法被 OS 换出），1 GB pinned = 1 GB 永久 commit</li>
+        <li>分配 / 释放比普通 malloc 昂贵得多（要修改内核 page table）</li>
+        <li>过多 pinned 会拖垮整个系统：OS 找不到可换页帧</li>
+      </ul>
+      生产做法：<strong>启动时一次性 cudaHostAlloc 一大块，自己做内部 sub-allocation</strong>。
+    </div>
+
+    <h4>5.8.8.5 LLM 推理的典型 pinned 用法</h4>
+
+    <pre><code class="language-cpp">// vLLM / TRT-LLM 风格: 启动时一次性分配 pinned staging buffer
+    size_t staging_size = 256 * 1024 * 1024;   // 256 MB
+    void* h_staging;
+    cudaHostAlloc(&amp;h_staging, staging_size, cudaHostAllocDefault);
+
+    // 请求来时, 用户 prompt 先拷到 staging, 再异步推到 GPU
+    memcpy(h_staging, user_prompt_tokens, n * sizeof(int));
+    cudaMemcpyAsync(d_input, h_staging, n * sizeof(int),
+                    cudaMemcpyHostToDevice, stream);
+    prefill_kernel&lt;&lt;&lt;..., stream&gt;&gt;&gt;(d_input);
+
+    // 同时另一个 stream 把上一轮的 output token 拷回 host
+    cudaMemcpyAsync(h_staging_out, d_output, m * sizeof(int),
+                    cudaMemcpyDeviceToHost, stream_out);
+    </code></pre>
+
+
+    <h3 id="mempool">stream-ordered memory pool 内部机制</h3>
+
+    <p>5.8.1 给了最朴素的 <code>cudaMallocAsync</code>。其底层是 <strong>memory pool</strong>，是真正决定显存碎片率的对象。深入掌握三件事：</p>
+
+    <ol>
+      <li>每个 device 有一个 <strong>default memory pool</strong>，可以自己 create 显式 pool</li>
+      <li>Pool 有 <strong>release threshold</strong>：低于此阈值的空闲内存不归还 OS，下次 malloc 直接复用</li>
+      <li>Pool 有 <strong>reuse policy</strong>：决定 stream A free 的内存 stream B 能否立即用</li>
+    </ol>
+
+    <h4>5.8.9.1 设置 release threshold 减少 OS 调用</h4>
+
+    <pre><code class="language-cpp">cudaMemPool_t pool;
+    cudaDeviceGetDefaultMemPool(&amp;pool, /*device=*/0);
+
+    // 池中保留 20 GB 不归还 OS——下次 malloc 几乎 0 开销
+    uint64_t threshold = 20ULL * (1u &lt;&lt; 30);
+    cudaMemPoolSetAttribute(pool,
+        cudaMemPoolAttrReleaseThreshold, &amp;threshold);
+
+    // 实际用 cudaMallocAsync 时自动走 pool
+    void* ptr;
+    cudaMallocAsync(&amp;ptr, bytes, stream);    // 复用池, 不调 cuMemMap
+    cudaFreeAsync(ptr, stream);               // 还给池
+    </code></pre>
+
+    <h4>5.8.9.2 三种 reuse policy</h4>
+
+    <table>
+      <tr><th>Policy</th><th>含义</th><th>风险</th></tr>
+      <tr><td><code>cudaMemPoolReuseFollowEventDependencies</code></td><td>仅当目标 stream 已经显式 wait 过 free stream 的 event 才重用</td><td>最安全, 但有时拒绝可重用的释放</td></tr>
+      <tr><td><code>cudaMemPoolReuseAllowOpportunistic</code></td><td>如果释放已实际完成（query 过），就重用</td><td>引入<strong>run-to-run 不确定性</strong>(timing 决定)</td></tr>
+      <tr><td><code>cudaMemPoolReuseAllowInternalDependencies</code></td><td>driver 自动插同步等待释放完成再重用</td><td>可能<strong>序列化本来独立的 stream</strong></td></tr>
+    </table>
+
+    <pre><code class="language-cpp">int enable = 1;
+    cudaMemPoolSetAttribute(pool,
+        cudaMemPoolReuseAllowOpportunistic, &amp;enable);
+    </code></pre>
+
+    <h4>5.8.9.3 跨进程共享 pool（IPC）</h4>
+
+    <p>vLLM 多进程架构里，每个 worker 一个 process，但共享同一显存池可省 N-1 份 reserve：</p>
+
+    <pre><code class="language-cpp">// 进程 A: 创建 IPC-enabled pool
+    cudaMemPoolProps props = {};
+    props.allocType = cudaMemAllocationTypePinned;
+    props.location.type = cudaMemLocationTypeDevice;
+    props.location.id = 0;
+    props.handleTypes = cudaMemHandleTypePosixFileDescriptor;
+
+    cudaMemPool_t pool;
+    cudaMemPoolCreate(&amp;pool, &amp;props);
+
+    int fd;
+    cudaMemPoolExportToShareableHandle(&amp;fd, pool,
+        cudaMemHandleTypePosixFileDescriptor, 0);
+    // 通过 UNIX domain socket 把 fd 发给进程 B...
+
+    // 进程 B: 导入
+    cudaMemPool_t imp_pool;
+    cudaMemPoolImportFromShareableHandle(&amp;imp_pool, (void*)&amp;fd,
+        cudaMemHandleTypePosixFileDescriptor, 0);
+    </code></pre>
+
+    <h4>5.8.9.4 监控 pool 占用</h4>
+
+    <pre><code class="language-cpp">uint64_t reserved, used, reserved_high, used_high;
+    cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, &amp;reserved);
+    cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent,     &amp;used);
+    cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemHigh,    &amp;reserved_high);
+    cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemHigh,        &amp;used_high);
+
+    printf("pool reserved=%.1f GB, in-use=%.1f GB, peak=%.1f GB\n",
+           reserved / 1e9, used / 1e9, reserved_high / 1e9);
+
+    // reset 高水位计
+    uint64_t zero = 0;
+    cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReservedMemHigh, &amp;zero);
+    </code></pre>
+
+    <div class="callout">
+      <strong>生产配置建议</strong>（vLLM / TRT-LLM 验证过）：
+      <ul>
+        <li>显式 <code>cudaMemPoolAttrReleaseThreshold</code> = 显存上限 - 1 GB（永不还 OS）</li>
+        <li>关 <code>cudaMemPoolReuseAllowOpportunistic</code>（避免 run-to-run timing 抖动影响 latency p99）</li>
+        <li>启动时大块 <code>cudaMallocAsync</code> 一次到位填满 pool，避免推理高峰时 driver 临时找页</li>
+      </ul>
+    </div>
+
+    <h2 id="next" data-section="next">下一章导览</h2>
+    <p>第 6 章把 shared memory 组织成 tile，用数据复用把朴素矩阵乘推向高吞吐实现。</p>
 
     <nav class="chapter-nav">
       <a class="prev" href="../ch04-arch/index.html"><span class="label">上一章</span>← 04 · GPU 架构</a>

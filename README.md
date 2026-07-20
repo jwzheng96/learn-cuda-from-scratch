@@ -5,7 +5,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CUDA: 11.8+](https://img.shields.io/badge/CUDA-11.8%2B-green)](#)
-[![Tutorial: 14 chapters](https://img.shields.io/badge/Chapters-14-orange)](docs/index.html)
+[![Tutorial: 15 chapters](https://img.shields.io/badge/Chapters-15-orange)](docs/index.html)
 
 ---
 
@@ -13,8 +13,8 @@
 
 一个**完全开源、零基础友好**的 CUDA + LLM 推理学习仓库，包含：
 
-- 📖 **14 章中文 HTML 教程**（`docs/`）—— 逐章讲解，配 Mermaid 架构图与可交互导航
-- 💻 **配套可运行 CUDA C++ 代码**（`code/`）—— 每章 2–5 个示例 + 3–5 道练习题
+- 📖 **15 章中文 HTML 教程**（`docs/`）—— 逐章讲解，配 Mermaid 架构图与可交互导航
+- 💻 **配套可运行 CUDA C++ 代码**（`code/`）—— 每章包含已索引的 CUDA 示例；完成章节至少提供 1 组 `_starter.cu` / `_solution.cu` 实作练习，后续专家章节逐步扩展到 3–5 题
 - 🧪 **CPU reference 实现** —— 不依赖 GPU 也能验证算子正确性
 - 🚀 **Google Colab 一键运行模板** —— 没有 NVIDIA 显卡也能学
 - 🐳 **Docker 镜像** —— Linux 用户一行命令复现
@@ -23,7 +23,7 @@
 
 ---
 
-## 学习路径（14 章）
+## 学习路径（15 章主线）
 
 | 阶段 | 章节 | 主题 | 关键产出 |
 |---|---|---|---|
@@ -41,6 +41,7 @@
 |   | 12 | FlashAttention | Tile + Online Softmax 融合 |
 |   | 13 | LLM 必备零件 | RoPE / SwiGLU / KV Cache |
 |   | 14 | **Capstone** | **GPT-2 small 端到端推理** |
+| **D · 推理引擎基础** | 15 | GPU Profiling | Nsight / Roofline / KV layout / GPU 选型 |
 
 📍 **从首页开始**：[`docs/index.html`](docs/index.html)（本地预览：`python3 -m http.server -d docs 8000`）
 
@@ -108,10 +109,11 @@ python3 -m http.server -d docs 8000
 │   ├── docker/                Dockerfile（nvidia/cuda:12.4 基础镜像）
 │   ├── setup_colab.ipynb      Google Colab 一键运行模板
 │   ├── run_chapter.sh         编译并跑某章全部示例
-│   └── bench.sh               性能对照 + nsys/ncu 调用示例
+│   ├── bench.sh               性能对照 + nsys/ncu 调用示例
+│   └── profile_llm.sh         工业 profiling 采集封装（元数据 + nsys/ncu）
 ├── code/
 │   ├── common/                公用：错误检查、计时、CPU 参考、Tensor 封装
-│   ├── ch01_intro/ ... ch14_mini_llm/
+│   ├── ch01_intro/ ... ch15_profiling/
 │   │   ├── *.cu               每章 2–5 个主示例
 │   │   ├── exercises/         练习题（_starter.cu + _solution.cu）
 │   │   ├── bench/             性能对照表（核心章节）
@@ -121,10 +123,10 @@ python3 -m http.server -d docs 8000
 │   ├── index.html             首页 + 学习路径图
 │   ├── _template/chapter.html 章节模板
 │   ├── assets/                CSS / JS / Mermaid / SVG
-│   ├── ch01-intro/ ... ch14-mini-llm/
+│   ├── ch01-intro/ ... ch15-profiling/
 │   └── glossary.html          中英术语表
 ├── data/                      GPT-2 权重下载脚本
-└── reference/                 论文清单 + 外部链接
+└── reference/                 论文清单 + 外部链接 + profiling runbook
 ```
 
 ---

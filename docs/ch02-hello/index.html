@@ -50,7 +50,7 @@
       <span>📂 code/ch02_hello/</span>
     </div>
 
-    <h2>学习目标</h2>
+    <h2 id="goals" data-section="goals">学习目标</h2>
     <ul>
       <li>写出第一个 <code>__global__</code> kernel，理解 host 与 device 的分工</li>
       <li>掌握 <code>&lt;&lt;&lt;grid, block&gt;&gt;&gt;</code> 启动语法</li>
@@ -58,10 +58,11 @@
       <li>明白为什么<strong>每个 CUDA 调用都必须检查返回码</strong>，错误检查宏怎么写</li>
     </ul>
 
-    <h2>前置知识</h2>
+    <h2 id="prerequisites" data-section="prerequisites">前置知识</h2>
     <p>第 1 章环境已搭好，能编译 C++ 程序。</p>
 
-    <h2 id="hello">2.1 host vs device 心智模型</h2>
+    <h2 id="concepts" data-section="concepts">核心概念</h2>
+    <h3 id="hello">2.1 host vs device 心智模型</h3>
     <p>CUDA 程序里有两个执行世界：</p>
 <pre class="mermaid">
 graph LR
@@ -80,7 +81,8 @@ graph LR
       <tr><td><code>__host__ __device__</code></td><td>都行</td><td>都行</td><td>共享代码，如 sigmoid 公式</td></tr>
     </table>
 
-    <h2>2.2 第一个 kernel: hello.cu</h2>
+    <h2 id="code" data-section="code">关键代码</h2>
+    <h3>2.2 第一个 kernel: hello.cu</h3>
     <p>源码：<a href="../../code/ch02_hello/hello.cu">hello.cu</a>。</p>
 <pre><code class="language-cpp">__global__ void hello_kernel() {
     printf("hello from thread (%d, %d) of block (%d, %d)\n",
@@ -163,7 +165,11 @@ d.copy_to_host(h);</code></pre>
       处理完后用 <code>cudaGetLastError()</code> 主动清掉，否则后面所有 API 都"莫名其妙地失败"。
     </div>
 
-    <h2>2.5 自检清单</h2>
+    <h2 id="output" data-section="output">运行结果</h2>
+    <p>分别运行 <code>hello</code>、<code>host_device_memcpy</code> 与
+       <code>error_handling</code>，确认线程输出、CPU/GPU 对拍和预期错误模式与本章说明一致。</p>
+
+    <h2 id="checklist" data-section="checklist">自检清单</h2>
     <details>
       <summary>Q1: <code>__global__</code> 函数能 return 值吗？</summary>
       <p>不能——返回类型必须是 <code>void</code>。把结果写到传入的指针指向的 device 内存里。</p>
@@ -185,7 +191,7 @@ d.copy_to_host(h);</code></pre>
       <p>每 block ≤ 1024 thread；grid 维度上限 ~2³¹ × 65535 × 65535。所以总数巨大（万亿级别）。但驻留 SM 的 warp 数受硬件 occupancy 限制，多余的等候调度。</p>
     </details>
 
-    <h2>2.6 练习</h2>
+    <h2 id="exercises" data-section="exercises">练习题</h2>
     <ol>
       <li>补全 <a href="../../code/ch02_hello/exercises/01_axpy_starter.cu">exercises/01_axpy_starter.cu</a> 中的 SAXPY kernel：<code>y = a*x + y</code>，<code>N = 1M</code>，与 CPU 版对拍。</li>
       <li>修改 <code>error_handling.cu</code>，在 <code>bad_kernel</code> 里写 <code>*(int*)0 = 0</code>（空指针解引用），观察 <code>cudaDeviceSynchronize</code> 的报错。</li>
@@ -405,7 +411,7 @@ auto thr_tile = local_partition(tensor, thr_layout, tid);
 
     <p>意味着<strong>2026 工程师的角色更偏 "kernel 设计 + 验证"</strong>，不再是"逐行写"。但<strong>读懂 CUDA、debug CUDA</strong>依然是不可替代的核心技能——这正是本教程的目标。</p>
 
-    <h2>2.9 常见坑</h2>
+    <h2 id="pitfalls" data-section="pitfalls">常见坑</h2>
     <ul>
       <li>kernel 修改了数据但 host 读到旧值 → 忘记 <code>cudaDeviceSynchronize</code>（或 KERNEL_CHECK）。</li>
       <li><code>cudaErrorInvalidConfiguration</code> → block 维度超 1024 或 shared mem 超限。</li>
@@ -413,7 +419,471 @@ auto thr_tile = local_partition(tensor, thr_layout, tid);
       <li>整个程序"成功"但结果全 0 → 多半 kernel 没启动（参数错被无视）。永远加 <code>KERNEL_CHECK</code>。</li>
     </ul>
 
-    <h2>下一步</h2>
+
+    <h2 id="official-guide">2.10 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+        <p class="chapter-meta-sub">NVCC、Variable Specifiers、错误模型、Unified Memory</p>
+        <div class="callout research">
+          <strong>本节定位</strong>：把 NVIDIA 官方
+          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
+          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+        </div>
+
+    <h3 id="nvcc">NVCC 编译流水线：一行命令背后的 5 步</h3>
+    <!-- src: PDF Sec 2.1.1 "Compilation with NVCC" + 2.5.2 "NVCC Compilation Workflow", pp. 17, 80-81 -->
+
+    <p>当你跑 <code>nvcc hello.cu -arch=sm_80 -o hello</code>，nvcc 不是一个真编译器，而是一个<strong>编译器驱动</strong>（compiler driver）——它把 .cu 文件按 host 和 device 两条线分别处理，最后链回一个可执行：</p>
+
+    <pre class="mermaid">
+    graph TD
+        Src["hello.cu<br/>(host + device 混编)"]
+        Sep["nvcc 前端: 分离 host / device 代码"]
+        HostC["host C++ 部分"]
+        DevC["device C++ 部分 (__global__ / __device__)"]
+        Hostcc["host 编译器<br/>(gcc / clang / msvc)"]
+        GpuCC["nvcc 自带 GPU 前端"]
+        PTX["PTX (compute_80)"]
+        Ptxas["ptxas 汇编器"]
+        Cubin["cubin (sm_80)"]
+        Fatbin["fatbin 容器"]
+        Hostobj["host .o (含 fatbin 段)"]
+        Linker["host linker"]
+        Exe["可执行文件 hello"]
+
+        Src --> Sep
+        Sep --> HostC
+        Sep --> DevC
+        DevC --> GpuCC
+        GpuCC --> PTX
+        PTX --> Ptxas
+        Ptxas --> Cubin
+        PTX --> Fatbin
+        Cubin --> Fatbin
+        Fatbin --> Hostobj
+        HostC --> Hostcc
+        Hostcc --> Hostobj
+        Hostobj --> Linker
+        Linker --> Exe
+
+        style Src fill:#f3f1e8,stroke:#8b1538
+        style Exe fill:#f3f1e8,stroke:#2f5d3a
+    </pre>
+
+    <h4>5 步详解</h4>
+
+    <ol>
+      <li><strong>分离</strong>：nvcc 前端扫描 .cu 文件，把 <code>__global__ / __device__</code> 函数和它们引用的代码归为 device 代码，其余是 host 代码。</li>
+      <li><strong>device 编译</strong>：device 代码经 nvcc 内置的 GPU C++ 前端编成 <strong>PTX</strong>（虚拟 ISA，文本格式）。</li>
+      <li><strong>PTX → cubin</strong>：ptxas 把 PTX 汇编成对应 SM 的 <strong>cubin</strong>（二进制）。<code>-arch=sm_80</code> 决定这步的目标。</li>
+      <li><strong>打包 fatbin</strong>：把所有目标的 cubin + 一份 PTX 塞进 fatbin 容器，作为<strong>一个数据段</strong>嵌入 host 的 .o 文件里。</li>
+      <li><strong>host 编译 + 链接</strong>：nvcc 把 host 代码交给系统 host 编译器（默认 gcc，Windows 上 MSVC），最后用系统 linker 链成可执行。可执行文件里既有 CPU 机器码，也有那段 fatbin。</li>
+    </ol>
+
+    <h4>看清楚每一步</h4>
+
+    <pre><code class="language-bash"># 1) 看完整的内部命令链
+    nvcc -v hello.cu -arch=sm_80 -o hello 2&gt;&amp;1 | head -30
+
+    # 2) 保留中间文件 (PTX, cubin, .o)
+    nvcc -keep hello.cu -arch=sm_80 -o hello
+    ls hello.*    # → hello.ptx hello.cubin hello.cudafe1.cpp ...
+
+    # 3) 直接 dump 出可执行里的 PTX / cubin
+    cuobjdump --dump-ptx hello
+    cuobjdump --dump-sass hello   # SASS = 真实硬件指令 (cubin 反汇编)</code></pre>
+
+    <h4>常用的 nvcc 标志</h4>
+
+    <table>
+      <tr><th>标志</th><th>作用</th></tr>
+      <tr><td><code>-arch=sm_80</code></td><td>目标 GPU 架构（最常用）</td></tr>
+      <tr><td><code>-O3</code> (默认)</td><td>device 代码最高优化等级。nvcc 默认就是 -O3，不需要写。</td></tr>
+      <tr><td><code>-g -G</code></td><td>host 调试符号 + device 调试符号。<strong>-G 会关闭所有 device 优化</strong>，仅调试用。</td></tr>
+      <tr><td><code>-lineinfo</code></td><td>device 行号映射，不关优化。配合 compute-sanitizer / Nsight 用。</td></tr>
+      <tr><td><code>-Xcompiler="-Wall -O3"</code></td><td>把引号里的参数原样转发给 host 编译器</td></tr>
+      <tr><td><code>-Xptxas="-v"</code></td><td>给 ptxas 加参数。<code>-v</code> 会打印每个 kernel 的寄存器/shared mem 用量。</td></tr>
+      <tr><td><code>-rdc=true</code> 或 <code>-dc</code></td><td>开启 separate compilation，允许 device 函数跨 .cu 文件调用。代价：性能轻微下降，需要再加 <code>-dlto</code> 补回来。</td></tr>
+      <tr><td><code>-restrict</code></td><td>假定所有 kernel 指针参数都是 <code>__restrict__</code>，给优化器更多空间。</td></tr>
+      <tr><td><code>--default-stream per-thread</code></td><td>让每个 host 线程拥有独立的默认 stream（第 8 章详解）</td></tr>
+    </table>
+
+    <div class="callout tip">
+      <strong>本仓库 Makefile 怎么写的</strong>：去看 <code>code/ch02_hello/Makefile</code>，会发现就是 <code>nvcc -O2 -arch=$(ARCH) -lineinfo -Xptxas=-v ...</code>。<code>-Xptxas=-v</code> 输出形如 <code>ptxas info: Used 17 registers, 0 bytes smem, 360 bytes cmem[0]</code>——后续章节会拿这个数字算 occupancy。
+    </div>
+
+    <h4>nvcc 不是必需的</h4>
+
+    <p>NVRTC 库（运行时编译）和 LLVM/Triton 等替代前端也能产出 PTX，最终都送进 Driver 的 JIT。本教程只用 nvcc，因为它最直接、错误信息最清晰。</p>
+
+
+    <h3 id="var-specs">Variable Specifiers：变量住在哪由你说了算</h3>
+    <!-- src: PDF Sec 2.1.9 "Variable Specifiers" + 2.1.8 "Device and Host Functions", pp. 33 -->
+
+    <p>CUDA 给变量声明提供 4 个修饰符，告诉编译器这个静态变量该放到哪种内存里。本节先建立全图，后续章节会逐个深入用法。</p>
+
+    <table>
+      <tr><th>修饰符</th><th>住在哪</th><th>谁能访问</th><th>生命周期</th><th>典型用途</th></tr>
+      <tr><td><code>__device__</code></td><td>global memory</td><td>所有 thread + host (要用 <code>cudaMemcpyToSymbol</code>)</td><td>整个 application</td><td>跨 kernel 共享只读/只写状态、查找表</td></tr>
+      <tr><td><code>__constant__</code></td><td>constant memory (64 KB)</td><td>所有 thread (只读) + host (写)</td><td>整个 application</td><td>kernel 内每 thread 都读的小常量（如 attention scale、layer norm 参数）</td></tr>
+      <tr><td><code>__managed__</code></td><td>Unified Memory</td><td>所有 thread + host 直接读写</td><td>整个 application</td><td>原型设计、不想手写 cudaMemcpy</td></tr>
+      <tr><td><code>__shared__</code></td><td>shared memory (SM 内 SRAM)</td><td>同一 block 的所有 thread</td><td>kernel 执行期间</td><td>block 内通信、tile 缓存。第 5/6 章核心。</td></tr>
+      <tr><td><em>无修饰符</em>（在 device 函数内）</td><td>register（首选）/ local memory（spill 时）</td><td>本 thread 私有</td><td>函数调用期间</td><td>普通局部变量</td></tr>
+    </table>
+
+    <h4>各修饰符的示例</h4>
+
+    <pre><code class="language-cpp">// 1) __constant__ — 全 thread 都读同一个值，速度快（自带 cache）
+    __constant__ float attn_scale;   // 64 KB constant memory 内
+    __global__ void attn_kernel(...) {
+        // 所有 thread 同时读 attn_scale，硬件会广播
+        float s = attn_scale;
+        /* ... */
+    }
+    // host 侧写入:
+    float h_scale = 1.0f / sqrtf(64.0f);
+    cudaMemcpyToSymbol(attn_scale, &amp;h_scale, sizeof(float));
+
+    // 2) __device__ — 跨 kernel 持久的 global memory 变量
+    __device__ int g_counter;        // 全局，所有 kernel 都看得见
+    __global__ void inc_kernel() {
+        atomicAdd(&amp;g_counter, 1);
+    }
+
+    // 3) __managed__ — Unified Memory, host 和 device 都能直接访问
+    __managed__ float g_loss;
+    __global__ void loss_kernel(...) { g_loss = compute(); }
+    int main() {
+        loss_kernel&lt;&lt;&lt;...&gt;&gt;&gt;(...);
+        cudaDeviceSynchronize();
+        printf("loss = %f\n", g_loss);   // host 直接读, 不需 memcpy
+    }
+
+    // 4) __shared__ — block 内共享, 通常在 kernel 体内声明
+    __global__ void reduce_kernel(float* x, float* out) {
+        __shared__ float smem[256];
+        smem[threadIdx.x] = x[blockIdx.x * 256 + threadIdx.x];
+        __syncthreads();
+        // ... 接 reduction
+    }</code></pre>
+
+    <h4>函数修饰符的完整版</h4>
+
+    <p>当前 2.1 节列了 4 个函数修饰符，再补一个常见的 inline 写法：</p>
+
+    <table>
+      <tr><th>修饰符组合</th><th>含义</th></tr>
+      <tr><td><code>__global__</code></td><td>kernel 入口，host 启动，device 执行，返回类型必须 <code>void</code></td></tr>
+      <tr><td><code>__device__</code></td><td>device 函数，只能从 device 调用</td></tr>
+      <tr><td><code>__host__</code> (默认)</td><td>普通 CPU 函数</td></tr>
+      <tr><td><code>__host__ __device__</code></td><td><strong>双重编译</strong>，两边都能调。常用于"算公式的小工具函数"（如 sigmoid、layout 索引）</td></tr>
+      <tr><td><code>__device__ __forceinline__</code></td><td>强制 inline，避免函数调用开销。寄存器友好但代码膨胀。</td></tr>
+      <tr><td><code>__noinline__</code></td><td>反向，禁止 inline（极少用）</td></tr>
+    </table>
+
+    <h3>用 <code>__CUDA_ARCH__</code> 分辨编译路径</h3>
+
+    <p>写 <code>__host__ __device__</code> 函数时，有时希望 GPU 上走 fast path、CPU 上走稳健 path。用预定义宏：</p>
+
+    <pre><code class="language-cpp">__host__ __device__
+    inline float fast_exp(float x) {
+    #ifdef __CUDA_ARCH__
+        // device 编译路径: 用 GPU 内置快速近似指令
+        return __expf(x);
+    #else
+        // host 编译路径: 标准 libm
+        return ::expf(x);
+    #endif
+    }
+
+    // 还可以按 CC 分:
+    #if __CUDA_ARCH__ >= 900
+        // 用 Hopper 才有的 wgmma
+    #elif __CUDA_ARCH__ >= 800
+        // 用 Ampere 的 cp.async
+    #endif</code></pre>
+
+    <div class="callout tip">
+      <strong>本仓库实战</strong>：<code>code/common/cuda_utils.h</code> 里的 <code>GpuTimer</code> 工具类纯 host；<code>code/common/cpu_ref.h</code> 里的参考算子用 <code>__host__ __device__</code>，让同一份代码既能跑 CPU 验证又能在 device-only 实验里直接 inline。
+    </div>
+
+
+    <h3 id="errors-deep">错误模型深入：同步 vs 异步、sticky、CUDA_LOG_FILE</h3>
+    <!-- src: PDF Sec 2.1.7 "Error Checking in CUDA" (2.1.7.1-2.1.7.3), pp. 30-32 -->
+
+    <p>2.4 节列了三类错误源，这里把"错误状态机"讲透——能让你看懂为什么 production CUDA 代码满屏 <code>CUDA_CHECK</code>。</p>
+
+    <h4>1) 每个 host 线程都有自己的 error state</h4>
+
+    <p>CUDA Runtime 给每个 host 线程维护一个 <code>cudaError_t</code> 状态（这就是"per-thread error state"）。每次 API 调用：</p>
+
+    <ul>
+      <li><strong>返回</strong>本次操作的错误码（如果是 <code>cudaSuccess</code> 就是成功）</li>
+      <li>如果失败，<strong>还会写到该 host 线程的 error state 里</strong></li>
+      <li><strong>错误状态不会自己清除</strong>，必须用 <code>cudaGetLastError()</code> 主动读取并清零</li>
+    </ul>
+
+    <h4>2) Sticky error：一颗烂葡萄毁一筐</h4>
+
+    <div class="callout danger">
+      CUDA 错误是 <strong>sticky</strong>（黏性的）：一旦 error state 被写入非 success 值，<strong>后续所有 CUDA API 都会复读这个错</strong>，即使它们本身并没有错。
+      <br><br>
+      你以为是 <code>cudaFree</code> 失败了，其实是 100 行前那个 kernel 越界写没被检查。<strong>正确做法：在每个可疑点立刻 <code>CUDA_CHECK</code></strong>，不要让错误"漂"过来。
+    </div>
+
+    <pre><code class="language-cpp">bad_kernel&lt;&lt;&lt;...&gt;&gt;&gt;(); // 这里越界, 但没检查 → error state = invalid memory access
+
+    cudaMalloc(&amp;p, 100);    // 这行返回 invalidMemoryAccess (其实不是 malloc 的错!)
+    cudaMemcpy(...);         // 这行也返回 invalidMemoryAccess
+    cudaFree(p);             // 还是返回 invalidMemoryAccess
+    // 最后你以为 cudaFree 失败了, 实际是 bad_kernel 的锅</code></pre>
+
+    <h4>3) <code>cudaGetLastError</code> vs <code>cudaPeekAtLastError</code></h4>
+
+    <table>
+      <tr><th>API</th><th>读 error state</th><th>清零 state</th><th>什么时候用</th></tr>
+      <tr><td><code>cudaGetLastError()</code></td><td>是</td><td><strong>是</strong></td><td>处理完错误后清理 state，给后续 API "干净的开端"</td></tr>
+      <tr><td><code>cudaPeekAtLastError()</code></td><td>是</td><td>否</td><td>只想"看一眼"不打扰 state；常用在异步检查里</td></tr>
+    </table>
+
+    <pre><code class="language-cpp">// 标准的 kernel 后双重检查
+    my_kernel&lt;&lt;&lt;grid, block&gt;&gt;&gt;(...);
+    CUDA_CHECK(cudaGetLastError());          // 抓 launch 配置错误 (block 超 1024 等)
+    CUDA_CHECK(cudaDeviceSynchronize());     // 抓 kernel 运行时错误 (越界, 除零等)</code></pre>
+
+    <h4>4) 同步错误 vs 异步错误：什么时候才"暴露"</h4>
+
+    <p>CUDA API 分两类，错误暴露时机不同：</p>
+
+    <table>
+      <tr><th>API 类型</th><th>例</th><th>错误何时被发现</th></tr>
+      <tr><td><strong>同步 API</strong></td><td><code>cudaMalloc</code>, <code>cudaMemcpy</code>(默认), <code>cudaSetDevice</code></td><td>API 调用<strong>立刻返回</strong>错误码</td></tr>
+      <tr><td><strong>异步 API</strong></td><td>kernel 启动 (<code>&lt;&lt;&lt;...&gt;&gt;&gt;</code>), <code>cudaMemcpyAsync</code>, 任何 stream 上的操作</td><td>API 调用立刻返回 <code>cudaSuccess</code>（如果<strong>启动配置</strong>没问题），<strong>真正的错误要到下次 sync 时</strong>（<code>cudaStreamSynchronize</code>, <code>cudaDeviceSynchronize</code>, 或下次任意 CUDA API 调用）才浮出来</td></tr>
+    </table>
+
+    <div class="callout warn">
+      这就是为什么 kernel 后总要先 <code>cudaGetLastError()</code>（同步错误，比如 block 太大）再 <code>cudaDeviceSynchronize()</code>（异步错误，比如越界）。两个一起才能保证"kernel 真的成功跑完了"。
+    </div>
+
+    <h4>5) CUDA_LOG_FILE：不写代码也能抓错误</h4>
+
+    <p>CUDA 13.1+ 引入 <code>CUDA_LOG_FILE</code> 环境变量：<strong>所有错误自动写到文件，含完整原因描述</strong>。比应用代码自己的错误信息详细得多。</p>
+
+    <pre><code class="language-bash"># 把错误日志写到 cudaLog.txt
+    env CUDA_LOG_FILE=cudaLog.txt ./my_app
+
+    # 直接打到 stderr (CI 友好)
+    env CUDA_LOG_FILE=stderr ./my_app
+
+    # 看日志
+    $ cat cudaLog.txt
+    [12:46:23.854][137216133754880][CUDA][E] One or more of block dimensions of
+    (4096,1,1) exceeds corresponding maximum value of (1024,1024,64)
+    [12:46:23.854][137216133754880][CUDA][E] Returning 1 (CUDA_ERROR_INVALID_VALUE)
+    from cuLaunchKernel</code></pre>
+
+    <p>对比应用层的 <code>cudaGetErrorString</code> 只输出 <code>invalid argument</code> 这种笼统话，<code>CUDA_LOG_FILE</code> 直接告诉你"是 4096 这个 block 维度超了 1024 上限"，定位精度跳一个档次。</p>
+
+    <div class="callout tip">
+      <strong>用法建议</strong>：开发期默认开 <code>CUDA_LOG_FILE=stderr</code>。CI 里 dump 到文件再 grep <code>][E]</code> 自动判定。需要 NVIDIA Driver r570+。
+    </div>
+
+    <h4>6) <code>cudaErrorNotReady</code> 不算错</h4>
+
+    <p>查询异步操作状态用 <code>cudaStreamQuery / cudaEventQuery</code>，如果操作还没完成，它返回 <code>cudaErrorNotReady</code>。这<strong>不是错误</strong>——只是"还在跑"的标志。<code>cudaGetLastError</code> 和 <code>cudaPeekAtLastError</code> 都会跳过它，不写入 error state。第 8 章 async 章节会大量用到。</p>
+
+    <h4>7) 调试技巧：<code>CUDA_LAUNCH_BLOCKING=1</code></h4>
+
+    <p>异步 kernel 让错误来源很难定位（错误暴露时离真凶可能有几十个 API 调用）。设这个环境变量让每个 kernel 启动都<strong>立即同步</strong>，把"哪个 kernel 错的"暴露在错误那一行：</p>
+
+    <pre><code class="language-bash">env CUDA_LAUNCH_BLOCKING=1 ./my_app</code></pre>
+
+    <p>代价：完全破坏 stream 并行，性能掉一个数量级。仅调试用，绝不留在生产。</p>
+
+
+    <h3 id="rt-init">CUDA Runtime 初始化：第一次 cudaMalloc 为什么慢</h3>
+    <!-- src: PDF Sec 2.1.6 "Runtime Initialization", pp. 30 -->
+
+    <p>第一次跑 CUDA 程序的人常困惑：<code>cudaMalloc(1024)</code> 这么小的分配，竟然要 100-500 毫秒？因为它顺带做了<strong>整个 CUDA Runtime 的初始化</strong>。</p>
+
+    <h4>"primary context" 是什么</h4>
+
+    <p>CUDA Runtime 在<strong>每个 device 上维护一个 primary context</strong>（主上下文）。它<strong>第一次需要用到</strong>该 device 时才创建——通常是你的第一个 CUDA API 调用。创建 primary context 包括：</p>
+
+    <ol>
+      <li>把 device 代码（fatbin 里所有 cubin / PTX）<strong>JIT 编译并加载</strong>到 GPU 内存</li>
+      <li>初始化 device 的 memory allocator</li>
+      <li>建立 host-device 之间的通信通道</li>
+      <li>初始化 stream 0（legacy default stream）</li>
+    </ol>
+
+    <p>这一切对你完全透明，但它需要时间（典型 100-500 ms，大模型 cubin 上可达几秒）。同一进程里只发生一次。</p>
+
+    <h4>什么时候触发初始化？</h4>
+
+    <table>
+      <tr><th>API</th><th>会初始化 runtime？</th></tr>
+      <tr><td>任何 <code>cudaMalloc</code> / <code>cudaMemcpy</code> / kernel launch</td><td>是（如果 runtime 还没初始化）</td></tr>
+      <tr><td><code>cudaSetDevice(0)</code></td><td><strong>CUDA 12.0+ 是</strong>，11.x 及更早不会</td></tr>
+      <tr><td><code>cudaInitDevice(devId, ...)</code></td><td>是（显式触发，推荐）</td></tr>
+      <tr><td><code>cudaGetDeviceCount</code>, <code>cudaGetDeviceProperties</code>, <code>cudaGetErrorString</code>，所有 error/version 查询</td><td>否</td></tr>
+    </table>
+
+    <div class="callout warn">
+      CUDA 11 → 12 的<strong>行为差异</strong>：CUDA 11.x 里 <code>cudaSetDevice</code> 不会真正初始化 runtime（要等下次别的 API），所以它的返回码常常被忽略。CUDA 12 起 <code>cudaSetDevice</code> 显式初始化，<strong>必须检查返回码</strong>——很多老代码升 CUDA 12 后才发现初始化错误。
+    </div>
+
+    <h4>性能测量时的坑</h4>
+
+    <pre><code class="language-cpp">// 错: 把初始化时间算到 kernel 时间里
+    GpuTimer t;
+    t.start();
+    my_kernel&lt;&lt;&lt;...&gt;&gt;&gt;(...);    // <-- 第一次调用 = runtime 初始化 + JIT 编译 + 真正 kernel
+    cudaDeviceSynchronize();
+    float ms = t.stop();          // 可能是 500 ms, 但 kernel 本身只用了 0.1 ms
+
+    // 对: 先"预热"一次, 再计时
+    my_kernel&lt;&lt;&lt;...&gt;&gt;&gt;(...);    // warmup: 触发初始化 + JIT
+    cudaDeviceSynchronize();
+
+    t.start();
+    for (int i = 0; i &lt; 100; ++i) my_kernel&lt;&lt;&lt;...&gt;&gt;&gt;(...);
+    cudaDeviceSynchronize();
+    float avg_ms = t.stop() / 100.0f;</code></pre>
+
+    <p>本教程后续所有性能测量都遵守"warmup + N 次平均"的模式。第 8 章性能分析会反复强调。</p>
+
+    <h4>显式初始化（CUDA 12.0+）</h4>
+
+    <pre><code class="language-cpp">// 显式初始化指定 device 的 primary context
+    CUDA_CHECK(cudaInitDevice(0, /*flags=*/0, /*deviceFlags=*/0));
+    // 现在第一次 cudaMalloc 不再触发初始化, 时间可控</code></pre>
+
+    <h3><code>cudaDeviceReset</code> 的双刃剑</h3>
+
+    <p><code>cudaDeviceReset()</code> 销毁当前 device 的 primary context，<strong>所有 device 内存、stream、event 都会被释放</strong>。之后再调用 CUDA API 会自动新建 context，相当于回到"第一次启动"状态。</p>
+
+    <div class="callout tip">
+      应用 exit 之前调一次 <code>cudaDeviceReset</code> 是好习惯——可以让 Nsight 等工具正确 flush 数据。但<strong>不要在 main 之外调用任何 CUDA API</strong>（如全局析构函数里），那时 runtime 已被销毁，行为未定义。
+    </div>
+
+
+    <h3 id="unified-mem">显式内存 vs Unified Memory：何时选哪种</h3>
+    <!-- src: PDF Sec 2.1.3 "Memory in GPU Computing" (2.1.3.1 + 2.1.3.2 + 2.1.3.3), pp. 21-24 -->
+
+    <p>当前 2.3 用 <code>cudaMalloc + cudaMemcpy + cudaFree</code> 显式管理 device 内存。CUDA 还有另一种选择——<strong>Unified Memory</strong>（统一内存）：分配出来的指针 host 和 device 都能直接用，CUDA Driver 替你在背后搬运。</p>
+
+    <h4>两种风格的代码对比</h4>
+
+    <table>
+      <tr><th></th><th>显式内存（本教程默认）</th><th>Unified Memory</th></tr>
+      <tr><td>分配</td><td><code>cudaMalloc(&amp;d_x, n*sizeof(float))</code></td><td><code>cudaMallocManaged(&amp;x, n*sizeof(float))</code></td></tr>
+      <tr><td>host 写</td><td><code>cudaMemcpy(d_x, h_x, ..., HostToDevice)</code></td><td><code>x[i] = ...</code>（直接写）</td></tr>
+      <tr><td>kernel 调用</td><td><code>kernel&lt;&lt;&lt;...&gt;&gt;&gt;(d_x, ...)</code></td><td><code>kernel&lt;&lt;&lt;...&gt;&gt;&gt;(x, ...)</code></td></tr>
+      <tr><td>host 读</td><td><code>cudaMemcpy(h_x, d_x, ..., DeviceToHost)</code></td><td><code>printf("%f", x[0])</code>（直接读，但要先 sync）</td></tr>
+      <tr><td>释放</td><td><code>cudaFree(d_x)</code></td><td><code>cudaFree(x)</code></td></tr>
+    </table>
+
+    <h4>显式版本（本教程主流）</h4>
+
+    <pre><code class="language-cpp">// 完整流程: 5 步
+    float* h_x = (float*)malloc(N * sizeof(float));    // host buffer
+    init(h_x, N);
+
+    float* d_x;
+    CUDA_CHECK(cudaMalloc(&amp;d_x, N * sizeof(float)));   // 1. 显式 alloc on device
+    CUDA_CHECK(cudaMemcpy(d_x, h_x, N*sizeof(float),
+                          cudaMemcpyHostToDevice));    // 2. H2D copy
+
+    kernel&lt;&lt;&lt;grid, block&gt;&gt;&gt;(d_x, N);                   // 3. kernel 用 d_x
+    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaDeviceSynchronize());
+
+    CUDA_CHECK(cudaMemcpy(h_x, d_x, N*sizeof(float),
+                          cudaMemcpyDeviceToHost));    // 4. D2H copy
+    CUDA_CHECK(cudaFree(d_x));                          // 5. free
+    free(h_x);</code></pre>
+
+    <h4>Unified Memory 版本</h4>
+
+    <pre><code class="language-cpp">// 短得多
+    float* x;
+    CUDA_CHECK(cudaMallocManaged(&amp;x, N * sizeof(float)));   // 一次分配
+    init(x, N);                                              // host 直接初始化
+
+    kernel&lt;&lt;&lt;grid, block&gt;&gt;&gt;(x, N);                          // device 直接用
+    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaDeviceSynchronize());                     // ← 必须 sync 后 host 才能安全读
+
+    printf("x[0] = %f\n", x[0]);                             // host 直接读
+    CUDA_CHECK(cudaFree(x));</code></pre>
+
+    <h4>取舍</h4>
+
+    <table>
+      <tr><th>维度</th><th>显式</th><th>Unified</th></tr>
+      <tr><td>代码量</td><td>多（5 步）</td><td>少（2 步）</td></tr>
+      <tr><td>性能可预测性</td><td>高（你完全控制何时搬运）</td><td>低（Driver 按需 page fault 搬运）</td></tr>
+      <tr><td>首次访问开销</td><td>已经 H2D 完成</td><td>page fault → migrate，延迟突刺</td></tr>
+      <tr><td>overcommit（分配超显存）</td><td>不行，<code>cudaMalloc</code> 失败</td><td>可以！自动 page out</td></tr>
+      <tr><td>性能优化空间</td><td>大（可加 stream 重叠）</td><td>需要 <code>cudaMemPrefetchAsync</code> + <code>cudaMemAdvise</code> hint</td></tr>
+      <tr><td>跨 GPU/CPU 共享</td><td>需要手动管理</td><td>自动迁移</td></tr>
+    </table>
+
+    <div class="callout tip">
+      <strong>本教程的选择</strong>：用显式内存，让你看清"每一次 H2D / D2H 是什么时候发生的"。这是 LLM 推理优化的核心思维——延迟的每一毫秒都来自显式可见的数据搬运。
+      <br><br>
+      <strong>什么时候用 Unified Memory</strong>：① 原型设计、初学；② 模型不能装进单卡显存（overcommit）；③ Grace Hopper / Grace Blackwell 这种 CPU-GPU NVLink 一致性的硬件。生产 LLM 框架（vLLM、SGLang）<strong>极少</strong>用 Unified Memory，因为可预测性优先。
+    </div>
+
+    <h4>Unified Memory 还有 4 种风格</h4>
+
+    <p>从 PDF Sec 2.4.2 起，Unified Memory 在不同硬件上行为差异很大：</p>
+
+    <table>
+      <tr><th>风格</th><th>条件</th><th>表现</th></tr>
+      <tr><td>Limited support</td><td>Windows / WSL / 部分 Tegra</td><td>不支持 oversubscription, GPU 跑时 CPU 不能访问</td></tr>
+      <tr><td>Full support (managed only)</td><td>Linux + 老 NVLink 或纯 PCIe GPU</td><td>显式 <code>cudaMallocManaged</code> 的内存才是 unified，<code>malloc</code> 的不是</td></tr>
+      <tr><td>Full support + HMM</td><td>Linux 6.1+ + 软件一致性</td><td><strong>所有</strong> <code>malloc/new/mmap</code> 的内存都是 unified</td></tr>
+      <tr><td>Full support + ATS</td><td>Grace Hopper / Grace Blackwell (NVLink C2C)</td><td>硬件一致性，性能接近 D2D</td></tr>
+    </table>
+
+    <p>查当前 device 支持哪种：</p>
+
+    <pre><code class="language-cpp">int concurrent, pageable, hw_coherent;
+    cudaDeviceGetAttribute(&amp;concurrent, cudaDevAttrConcurrentManagedAccess, 0);
+    cudaDeviceGetAttribute(&amp;pageable,   cudaDevAttrPageableMemoryAccess, 0);
+    cudaDeviceGetAttribute(&amp;hw_coherent, cudaDevAttrPageableMemoryAccessUsesHostPageTables, 0);
+
+    if (concurrent &amp;&amp; pageable &amp;&amp; hw_coherent)  puts("Full + hardware coherence (Grace)");
+    else if (concurrent &amp;&amp; pageable)             puts("Full + software coherence (HMM)");
+    else if (concurrent)                          puts("Full but only cudaMallocManaged");
+    else                                          puts("Limited (Windows/WSL/Tegra)");</code></pre>
+
+    <h3>Page-locked Host Memory：<code>cudaMallocHost</code> 的故事</h3>
+
+    <p>本教程 1.4 节用了 <code>cudaMallocHost</code>，但没解释为啥。<strong>页锁定内存</strong>（pinned memory）有 3 个好处：</p>
+
+    <ol>
+      <li><strong>异步拷贝必需</strong>：<code>cudaMemcpyAsync</code> 要求源/目标内存是 pinned 的，否则会退化为同步</li>
+      <li><strong>同步拷贝也更快</strong>：DMA 直接读，不经过 OS 内核 staging buffer</li>
+      <li><strong>能 map 到 device 地址</strong>：kernel 可以直接访问 host 内存（zero-copy）</li>
+    </ol>
+
+    <p>4 个相关 API：</p>
+
+    <table>
+      <tr><th>API</th><th>作用</th></tr>
+      <tr><td><code>cudaMallocHost(&amp;p, n)</code></td><td>分配 n 字节的页锁定 host 内存</td></tr>
+      <tr><td><code>cudaHostAlloc(&amp;p, n, flags)</code></td><td>同上 + 支持 flag（如 <code>cudaHostAllocMapped</code> 让它对 device 可见）</td></tr>
+      <tr><td><code>cudaHostRegister(p, n, flags)</code></td><td>把已经 <code>malloc</code> 的内存 page-lock 起来</td></tr>
+      <tr><td><code>cudaFreeHost(p)</code></td><td>释放</td></tr>
+    </table>
+
+    <div class="callout warn">
+      pinned 内存<strong>不能换出到磁盘</strong>，占用宝贵的物理内存。<strong>不要全局 page-lock 所有 host buffer</strong>。规则：只对"要参与 CUDA 拷贝的 buffer"做 page-lock。
+    </div>
+
+    <h2 id="next" data-section="next">下一章导览</h2>
     <p>第 3 章我们把"启动 N 个线程并行处理 N 个元素"系统化：<strong>线程模型与索引</strong>。重点是 1D/2D 索引计算，以及处理"N 不是 block size 整数倍"的边界条件。</p>
 
     <nav class="chapter-nav">

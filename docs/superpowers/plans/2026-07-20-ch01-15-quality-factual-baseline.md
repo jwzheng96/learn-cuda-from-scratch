@@ -313,7 +313,7 @@ data-evidence="exercise"
   Run:
 
   ```bash
-  ssh rlocal 'cd /Users/zjw/Documents/LLM/ops && python3 scripts/verify_tutorial.py --root . > /tmp/tutorial-baseline.txt; status=$?; cat /tmp/tutorial-baseline.txt; exit $status'
+  ssh rlocal 'cd /Users/zjw/Documents/LLM/ops && python3 scripts/verify_tutorial.py --root . > /tmp/tutorial-baseline.txt; rc=$?; cat /tmp/tutorial-baseline.txt; exit $rc'
   ```
 
   Expected: nonzero exit with deterministic failures for existing chapters; no Python traceback.

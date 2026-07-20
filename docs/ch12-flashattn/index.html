@@ -23,14 +23,18 @@
     <h1>第 12 章 · FlashAttention</h1>
     <div class="chapter-meta"><span>⏱️ 90 分钟</span><span>🎯 写出 Fused Attention Kernel</span><span>📂 code/ch12_flashattn/</span><span>🔥 关键瓶颈章</span></div>
 
-    <h2>学习目标</h2>
+    <h2 id="goals" data-section="goals">学习目标</h2>
     <ul>
       <li>理解 FlashAttention 为什么"既快又省显存"</li>
       <li>把第 10 章的 online softmax 推广到 tile-wise（block 内分块）</li>
       <li>看懂 v1 → v2 的差异（循环顺序换、warp 切分更友好）</li>
     </ul>
 
-    <h2>12.1 朴素 Attention 的根本问题</h2>
+    <h2 id="prerequisites" data-section="prerequisites">前置知识</h2>
+    <p>已完成 Ch06、Ch10 与 Ch11，理解 tile、online softmax、attention 数学和 HBM 流量分析。</p>
+
+    <h2 id="concepts" data-section="concepts">核心概念</h2>
+    <h3>12.1 朴素 Attention 的根本问题</h3>
     <p>第 11 章看到：S, P 都是 T×T 张量，必须写回 HBM 才能下一步用。HBM 读写带宽是 attention 瓶颈，FLOPs 反而不是问题。</p>
 
     <p>FlashAttention 的核心洞察：</p>
@@ -66,7 +70,8 @@ O_new = exp(m_old - m_new) * O_old + exp(S_ij - m_new) @ V_j</code></pre>
 
     <p>最后才一次除 <code>l</code> 得真正的归一化输出。这就是<strong>不需要看到完整行就能算 softmax</strong>的秘密。</p>
 
-    <h2>12.3 实现要点</h2>
+    <h2 id="code" data-section="code">关键代码</h2>
+    <h3>12.3 实现要点</h3>
     <p>源码：<a href="../../code/ch12_flashattn/flash_attn_v1.cu">flash_attn_v1.cu</a>（教学简化版）。
        为方便读 D=64 固定、Br=Bc=64、单 head、fp32、无 Tensor Core。</p>
 
@@ -109,7 +114,7 @@ for (int kt = 0; kt &lt; n_kv_tiles; ++kt) {
       <tr><td>warp 切分</td><td>每 warp 算 S 的一行</td><td>每 warp 算 S 的一<strong>列</strong>，更并行</td></tr>
       <tr><td>非矩阵 FLOPs</td><td>每次 rescale 都做</td><td>合并到一次最终 rescale，更省 FLOP</td></tr>
       <tr><td>backward</td><td>实现复杂</td><td>更友好，公开 backward 套路</td></tr>
-      <tr><td>典型加速</td><td>baseline</td><td>2-3×</td></tr>
+      <tr><td>收益来源</td><td>baseline</td><td>更高并行度、更少非矩阵 FLOPs、更好的负载均衡</td></tr>
     </table>
 
     <p>本章教学版接近 v1。生产实现（FA v2/v3、xformers、CUTLASS-FA）都用：</p>
@@ -120,12 +125,16 @@ for (int kt = 0; kt &lt; n_kv_tiles; ++kt) {
       <li><strong>swizzled shared layout</strong> 消除 bank conflict</li>
     </ul>
 
-    <h2>12.5 性能对比（T4 / A100 估计）</h2>
+    <h2 id="output" data-section="output">运行结果</h2>
+    <p>先验证 teaching FlashAttention 与朴素 attention 的逐元素误差，再采集内存与时间指标。</p>
+
+    <h2 id="performance" data-section="performance">性能数据</h2>
+    <h3>12.5 性能采集表（需在目标 GPU 上实测）</h3>
     <table>
       <tr><th>T</th><th>D</th><th>朴素 (Ch11) ms</th><th>本章 FA v1 ms</th><th>FA v2 (官方) ms</th></tr>
-      <tr><td>1024</td><td>64</td><td>~5</td><td>~1.2</td><td>~0.4</td></tr>
-      <tr><td>4096</td><td>64</td><td>~85</td><td>~12</td><td>~3</td></tr>
-      <tr><td>8192</td><td>128</td><td>OOM</td><td>~80</td><td>~25</td></tr>
+      <tr><td>1024</td><td>64</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>4096</td><td>64</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
+      <tr><td>8192</td><td>128</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td></tr>
     </table>
 
     <p>本章教学版只追上"FlashAttention 的思想"，没追上"FlashAttention 的工程"。真要做工业用版，去看 <a href="https://github.com/Dao-AILab/flash-attention">官方仓库</a>。</p>
@@ -135,14 +144,14 @@ for (int kt = 0; kt &lt; n_kv_tiles; ++kt) {
        vLLM 的 PagedAttention 优化的是<strong>多请求并发时 KV cache 的显存管理</strong>——它把 KV cache 按"页"管理，避免显存碎片化。
        两者正交，可叠加：vLLM 的 attention kernel 实际是 PagedAttention 调用 FlashAttention 风格 fused kernel。</p>
 
-    <h2>12.7 自检</h2>
+    <h2 id="checklist" data-section="checklist">自检清单</h2>
     <details><summary>Q1: 为什么 FlashAttention 不"算得快"，HBM 流量却低？</summary><p>它做的总 FLOPs 没变（甚至略多，因为多了 rescale）。省的是<strong>访存</strong>。LLM 推理 attention 是 memory-bound，所以省访存 = 加速。</p></details>
     <details><summary>Q2: 我能在 v1 里改顺序：先对 K/V 外循环、Q 内循环吗？</summary><p>能，那就是 FA v2 的写法。好处：不同 Q tile 的输出独立，可以并行；缺点：每个 K/V 加载到 shared 后被用更多次，对带宽更友好。</p></details>
     <details><summary>Q3: tile 大小 (Br, Bc) 怎么选？</summary><p>受 shared mem 容量约束：Qs + Ks + Vs + Ss = (Br + 2Bc) * D + Br*Bc。A100 上 D=64, Br=Bc=64 → ~33 KB, 放得下。要把 Bc 开到 128 需 fp16 或者更大 shared。</p></details>
     <details><summary>Q4: 我看到 FA 用了 LSE (logsumexp) 输出，干嘛用？</summary><p>用于 backward 重新计算 P。training 时不存 P 只存 LSE，重新算 P_ij = exp(S_ij - LSE_i)，省显存。</p></details>
     <details><summary>Q5: 教学版精度够吗？</summary><p>fp32 输入累加，理论上和 cpu_ref 接近（max_abs &lt; 1e-3）。生产 fp16 版本要更小心：accumulator 必须 fp32 否则 long sequence 累加错误。</p></details>
 
-    <h2>12.8 练习</h2>
+    <h2 id="exercises" data-section="exercises">练习题</h2>
     <ol>
       <li>把本章 kernel 改成支持<strong>非整数倍 T</strong>（最后一个 Q tile 不满）。</li>
       <li>实现 v2 风格的"外循环改 Q tile, 内循环 K/V"，并对比 GFLOPS。</li>
@@ -158,14 +167,14 @@ for (int kt = 0; kt &lt; n_kv_tiles; ++kt) {
       <li><strong>减少 rescale 次数</strong>：v1 每个 K/V tile 都把已累加的 O 乘 <code>exp(m_old - m_new)</code>；v2 把这步推迟到 K/V 循环结束统一做一次。</li>
       <li><strong>warp 切分更细</strong>：v1 每 warp 算 S 的一行 → warp 间需要 row-reduce；v2 每 warp 算 S 的<strong>一列</strong> → warp 间几乎独立。</li>
     </ol>
-    <p>实测 v2 在 A100 上 fp16 attention 跑到 220+ TFLOPS（占 312 TF peak 的 70%）。</p>
+    <p>评估 v2/v3 时不要只看 TFLOPS，还要记录有效 HBM bytes、L2 hit、Tensor pipe active、barrier stall 和端到端 tokens/s。公开论文数字只能作为复现目标，不能替代本机 profile。</p>
 
     <h3>12.9.2 FA v3 (Hopper)：TMA + warp specialization + fp8</h3>
     <ul>
       <li><strong>TMA</strong> 一条指令加载 64×64 tile，硬件自动 swizzle</li>
       <li><strong>warpgroup mma (wgmma)</strong>：4 个 warp 协作算一个大 mma</li>
       <li><strong>warp specialization</strong>：4 warp 分两组——一组 producer（只 load），一组 consumer（只算），mbarrier 同步。软件版乱序</li>
-      <li><strong>fp8</strong>：H100 上 fp8 attention 比 fp16 再快 2× (240 → 480 TFLOPS)</li>
+      <li><strong>fp8</strong>：降低输入/中间字节并提高 Tensor Core 理论吞吐，但要额外处理量化 scale、amax 和精度回归</li>
     </ul>
 
     <h3>12.9.3 与 KV cache 集成（decode 路径）</h3>
@@ -197,9 +206,9 @@ __global__ void flash_attn_decode(
     // 写回
 }</code></pre>
 
-    <h3>12.9.4 PagedAttention — vLLM 显存利用率从 40% → 90%+</h3>
+    <h3>12.9.4 PagedAttention — 降低 KV cache 内部碎片</h3>
 
-    <p>批量推理 N 个请求长度各异，contiguous 分配 max_seq_len 浪费 90% 显存。PagedAttention 借鉴 OS 分页：</p>
+    <p>批量推理 N 个请求长度各异，contiguous 分配 max_seq_len 会产生大量内部碎片。PagedAttention 借鉴 OS 分页：</p>
     <ul>
       <li>KV cache 切成固定大小 block（典型 16 token / block）</li>
       <li>每请求维护 block_table（逻辑 → 物理 block 映射）</li>
@@ -215,7 +224,7 @@ int block_id    = block_table[req_id * max_blocks + t / BLOCK_SIZE];
 int offset_in_b = t % BLOCK_SIZE;
 const __half* k = K_blocks + block_id * (BLOCK_SIZE * D_head) + offset_in_b * D_head;</code></pre>
 
-    <p>kernel overhead &lt; 5%，但<strong>batch size 翻 2-3 倍 → 吞吐 2-4×</strong>（vLLM 论文）。</p>
+    <p>PagedAttention 的收益来自更高的 KV pool 利用率和更稳的 continuous batching；代价是 kernel 多一次 block table indirection。实际吞吐要同时记录 batch size、有效 token 数、页大小、L2 hit 和 indirection 带来的 stall。</p>
 
     <h3>12.9.5 Sliding Window Attention (Mistral)</h3>
 
@@ -258,9 +267,9 @@ if (kt_start &gt; qi)             continue;   // causal 跳过</code></pre>
 
     <table>
       <tr><th>版本</th><th>H100 性能 (fp16)</th><th>占 peak</th><th>fp8 性能</th></tr>
-      <tr><td>FA v2</td><td>335 TF</td><td>34%</td><td>—</td></tr>
-      <tr><td>FA v3 fp16</td><td>740 TF</td><td>75%</td><td>—</td></tr>
-      <tr><td>FA v3 fp8</td><td>—</td><td>—</td><td>1.2 PF (75% of 1.6 PF)</td></tr>
+      <tr><td>FA v2</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>—</td></tr>
+      <tr><td>FA v3 fp16</td><td>TODO(on GPU)</td><td>TODO(on GPU)</td><td>—</td></tr>
+      <tr><td>FA v3 fp8</td><td>—</td><td>—</td><td>TODO(on GPU)</td></tr>
     </table>
 
     <h3>12.10.2 FlashMLA（DeepSeek 2025）— MLA 专用</h3>
@@ -274,7 +283,7 @@ if (kt_start &gt; qi)             continue;   // causal 跳过</code></pre>
       <li>tile shape 针对 d_c=512 优化（比标准 d_head=128 高 4×）</li>
     </ul>
 
-    <p>开源仓库：<code>github.com/deepseek-ai/FlashMLA</code>（2025.02）。<strong>H800 上 MLA decode 跑到 580 TF + 3000 GB/s 带宽利用</strong>。</p>
+    <p>开源仓库：<code>github.com/deepseek-ai/FlashMLA</code>。复现时重点看 decode 阶段的 Tensor pipe、HBM throughput、TMA load 效率和 MLA up-projection 是否被融合。</p>
 
     <h3>12.10.3 FlashInfer — attention kernel dispatch 层</h3>
 
@@ -318,7 +327,7 @@ mask = create_block_mask(causal_mask, B, H, M, N)
 out = flex_attention(q, k, v, score_mod=alibi_score, block_mask=mask)
 # 编译器自动产出 FA 风格 fused kernel</code></pre>
 
-    <p>对研究者最大价值：<strong>试一个新 mask / 新 score 变体不用写 CUDA</strong>。性能跟手写 FA 差距 &lt; 15%。学术界 2025 后做 attention 变体研究几乎全用 FlexAttention 原型。</p>
+    <p>对研究者最大价值：<strong>试一个新 mask / 新 score 变体不用写 CUDA</strong>。性能是否接近手写 FA 取决于 mask 规则、动态 shape、编译器生成的 tile 和目标 GPU，需要对照生产 kernel 测。</p>
 
     <h3>12.10.5 Ring Attention & Stripe Attention — 跨 GPU 长 context</h3>
 
@@ -329,7 +338,7 @@ out = flex_attention(q, k, v, score_mod=alibi_score, block_mask=mask)
 3. K/V 在环上传递: GPU_i 收完 GPU_(i-1) 的 K/V → 算一部分 attention → 传给 GPU_(i+1)
 4. 一圈后所有 GPU 都看到全部 K/V, 但峰值显存只是 1/N
 
-延迟: 跟通信 overlap, 实测打满 NVLink 时性能损失 &lt; 20%</code></pre>
+延迟: 依赖通信/计算 overlap；用 Nsight Systems 记录 NVLink/NCCL row 与 attention kernel 的重叠</code></pre>
 
     <p><strong>Stripe Attention</strong>（Brandon et al., 2023）：跟 Ring 同思路但 chunk 设计对 causal mask 更友好，长 context 训练用得多。</p>
 
@@ -374,7 +383,7 @@ graph TB
       <tr><td>研究新 attention</td><td>FlexAttention 原型 → Triton → ThunderKittens</td></tr>
     </table>
 
-    <h2>12.11 常见坑</h2>
+    <h2 id="pitfalls" data-section="pitfalls">常见坑</h2>
     <ul>
       <li>online softmax 的 rescale 漏掉 → output 看起来正常但量级错</li>
       <li>causal mask 在 tile 边界算错（应该 j_global &gt; i_global 而非 j_local）</li>
@@ -387,6 +396,368 @@ graph TB
       <li>FlashInfer 配 KV layout 时 NHD vs HND 选错 → 性能 -30% 或正确性失败</li>
       <li>FlexAttention score_mod 用 Python 闭包变量 → 每次 launch 都 recompile, 慢死</li>
     </ul>
+
+    <h2 id="official-guide">12.12 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+        <p class="chapter-meta-sub">FA v1/v2/v3 数学与 Hopper 实现、Producer-Consumer、PagedAttn</p>
+        <div class="callout research">
+          <strong>本节定位</strong>：把 NVIDIA 官方
+          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
+          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+        </div>
+
+    <h3>FA v3 producer / consumer 完整最小骨架</h3>
+
+    <p>12.9.2 把 FA v3 描述成"4 warp 分两组 producer/consumer"——下面给出基于 PG v13.1 §4.11 (cuda::barrier + cp.async.bulk.tensor) 的最小可读骨架（约 80 行，省略 wgmma 内联汇编细节）。</p>
+
+    <pre><code class="language-cpp">#include &lt;cuda/barrier&gt;
+    #include &lt;cuda/ptx&gt;
+    namespace cg  = cooperative_groups;
+    namespace ptx = cuda::ptx;
+
+    constexpr int Br = 64, Bc = 64, D = 128;
+    constexpr int N_STAGE = 2;                  // double buffer
+    constexpr int N_WARPS = 12;                 // 4 producer + 8 consumer
+
+    __global__ __launch_bounds__(N_WARPS * 32)
+    void fa3_skeleton(
+        const __grid_constant__ CUtensorMap q_tmap,    // (T, D) fp16
+        const __grid_constant__ CUtensorMap k_tmap,
+        const __grid_constant__ CUtensorMap v_tmap,
+        float* O_lse,                                   // (T, 2) logsumexp 输出
+        __half* O, int T, float scale)
+    {
+        // ---------- shared memory: double-buffered K/V ----------
+        __shared__ alignas(1024) __half Qs[Br][D];
+        __shared__ alignas(1024) __half Ks[N_STAGE][Bc][D];
+        __shared__ alignas(1024) __half Vs[N_STAGE][Bc][D];
+
+        #pragma nv_diag_suppress static_var_with_dynamic_init
+        __shared__ cuda::barrier&lt;cuda::thread_scope_block&gt; kv_full[N_STAGE];
+        __shared__ cuda::barrier&lt;cuda::thread_scope_block&gt; kv_empty[N_STAGE];
+
+        int warp_id = threadIdx.x / 32;
+        int lane    = threadIdx.x % 32;
+        bool is_producer = (warp_id &lt; 4);                // warps 0..3 = producer
+
+        if (threadIdx.x == 0) {
+            for (int s = 0; s &lt; N_STAGE; ++s) {
+                init(&amp;kv_full[s],  N_WARPS * 32);        // 全 block 等
+                init(&amp;kv_empty[s], 1);                   // 1 个 producer warp 触发
+                kv_empty[s].arrive();                    // 初始 empty=1
+            }
+        }
+        __syncthreads();
+
+        int qi = blockIdx.x * Br;
+        int n_kv_tiles = (T + Bc - 1) / Bc;
+
+        // ---------- Q 加载一次, 整个 K/V loop 复用 ----------
+        if (warp_id == 0 &amp;&amp; lane == 0) {
+            int crd[2] = {0, qi};
+            ptx::cp_async_bulk_tensor(
+                ptx::space_shared, ptx::space_global,
+                &amp;Qs, &amp;q_tmap, crd,
+                cuda::device::barrier_native_handle(kv_full[0]));
+        }
+
+        // ---------- producer 路径 ----------
+        if (is_producer) {
+            for (int t = 0; t &lt; n_kv_tiles; ++t) {
+                int s = t % N_STAGE;
+                // 等 consumer 把上一份 K/V 用完
+                kv_empty[s].arrive_and_wait();
+
+                if (warp_id == 0 &amp;&amp; lane == 0) {
+                    int crd[2] = {0, t * Bc};
+                    ptx::cp_async_bulk_tensor(
+                        ptx::space_shared, ptx::space_global,
+                        &amp;Ks[s], &amp;k_tmap, crd,
+                        cuda::device::barrier_native_handle(kv_full[s]));
+                    ptx::cp_async_bulk_tensor(
+                        ptx::space_shared, ptx::space_global,
+                        &amp;Vs[s], &amp;v_tmap, crd,
+                        cuda::device::barrier_native_handle(kv_full[s]));
+                    cuda::device::barrier_arrive_tx(
+                        kv_full[s], 1, sizeof(Ks[0]) + sizeof(Vs[0]));
+                }
+            }
+        }
+        // ---------- consumer 路径 ----------
+        else {
+            float m_i = -INFINITY, l_i = 0.f;
+            float O_acc[D / 8] = {0};                    // 跨 8 个 consumer warp 切分
+
+            for (int t = 0; t &lt; n_kv_tiles; ++t) {
+                int s = t % N_STAGE;
+                kv_full[s].arrive_and_wait();            // 等 producer 装好
+
+                // 1) S = Q @ K^T  via wgmma (省略 PTX 内联)
+                //    每 consumer warp 处理 S 的 1/8 列
+                float S_tile[Br / 8][Bc];
+                wgmma_qkt(Qs, Ks[s], S_tile, scale);
+
+                // 2) online softmax merge (10.2 节算法)
+                float m_new = max(m_i, rowmax(S_tile));
+                float P_tile[Br / 8][Bc];
+                float scale_factor = __expf(m_i - m_new);
+                l_i = scale_factor * l_i + rowsum_exp(S_tile, m_new, P_tile);
+                // 3) O = scale_factor * O + P @ V  via wgmma
+                wgmma_pv(P_tile, Vs[s], O_acc, scale_factor);
+                m_i = m_new;
+
+                kv_empty[s].arrive();                    // 通知 producer: 这一 slot 可重写
+            }
+
+            // ---------- epilogue ----------
+            float inv = 1.f / l_i;
+            for (int d = 0; d &lt; D / 8; ++d) O_acc[d] *= inv;
+            // O 写回 (省略, 用 TMA store)
+            if (lane == 0) O_lse[qi + warp_id - 4] = m_i + __logf(l_i);
+        }
+    }
+    </code></pre>
+
+    <div class="callout tip">
+      <strong>三个 v13.1 关键设计点：</strong>
+      <ol>
+        <li><strong>两个 barrier per stage</strong>（<code>kv_full</code> / <code>kv_empty</code>）：经典 producer-consumer 模式，PG §4.11.3 的环形 STAS 例子一模一样思路。</li>
+        <li><strong>事务字节计数</strong>：<code>barrier_arrive_tx(bar, 1, sizeof(K) + sizeof(V))</code>，硬件以字节为单位判完成，比 cycle 精确。</li>
+        <li><strong>producer 只 4 warp、consumer 8 warp</strong>：4 个 producer warp 已经能打满 TMA bandwidth，更多反而抢 register。这个比例是 FA v3 论文的实验结论。</li>
+      </ol>
+    </div>
+
+    <table>
+      <tr><th>warp 数配比 (P / C)</th><th>H100 fp16 性能</th><th>瓶颈</th></tr>
+      <tr><td>2 / 10</td><td>TODO(on GPU)</td><td>producer 可能喂不饱</td></tr>
+      <tr><td><strong>4 / 8</strong> (FA v3 常见配置)</td><td>TODO(on GPU)</td><td>用 profiler 验证是否 balanced</td></tr>
+      <tr><td>6 / 6</td><td>TODO(on GPU)</td><td>consumer 可能不够算</td></tr>
+    </table>
+
+    <p>实际 FA v3 源码（<code>github.com/Dao-AILab/flash-attention/csrc/flash_attn_v3</code>）还做了：epilogue overlap、async wgmma issue 提前 2 个 K/V tile、TMA store 也异步——总共 1500+ 行 PTX 内联，但骨架就是上面这 80 行。</p>
+
+
+    <h3>Blackwell FA v4 预告：cluster launch control + work stealing</h3>
+
+    <p>12.9.5 提到 FA v2 在 causal + 长 context 下有"<strong>对角线 Q tile 算很多 / 第 0 Q tile 算 1 个</strong>"的负载不均。FA v2 / v3 的对策是 11.9.8 那段 atomic counter + persistent CTA。这套软件方案有两个限制：</p>
+    <ul>
+      <li>atomic 串行化，超过 ~108 SM 后开始竞争</li>
+      <li>没法做 <strong>preemption</strong>：高优先级 kernel 想抢，得等当前 FA tile 完成</li>
+    </ul>
+
+    <p>Blackwell (sm_100+) 在 PG v13.1 §4.12 引入了 <strong>cluster launch control</strong>：硬件级 work stealing + 可被抢占的 cancellable thread block。FA v4（预期 2025 末）核心改造：</p>
+
+    <pre><code class="language-cpp">#include &lt;cooperative_groups.h&gt;
+    #include &lt;cuda/ptx&gt;
+    namespace cg  = cooperative_groups;
+    namespace ptx = cuda::ptx;
+
+    __global__ void fa_v4_workstealing(...)
+    {
+        __shared__ uint4 result;        // 取消请求结果
+        __shared__ uint64_t bar;
+        int phase = 0;
+        if (cg::thread_block::thread_rank() == 0) ptx::mbarrier_init(&amp;bar, 1);
+
+        int q_tile = blockIdx.x;
+        while (true) {
+            __syncthreads();
+            // 1) 异步请求 "取消还没启动的某个 Q tile, 把它的 index 还给我"
+            if (cg::thread_block::thread_rank() == 0) {
+                ptx::fence_proxy_async_generic_sync_restrict(
+                    ptx::sem_acquire, ptx::space_cluster, ptx::scope_cluster);
+                cg::invoke_one(cg::coalesced_threads(),
+                    [&amp;]() { ptx::clusterlaunchcontrol_try_cancel(&amp;result, &amp;bar); });
+                ptx::mbarrier_arrive_expect_tx(
+                    ptx::sem_relaxed, ptx::scope_cta, ptx::space_shared,
+                    &amp;bar, sizeof(uint4));
+            }
+
+            // 2) 同时算当前 Q tile (跟取消请求重叠!)
+            compute_fa_q_tile(q_tile);
+
+            // 3) 等取消结果
+            while (!ptx::mbarrier_try_wait_parity(
+                      ptx::sem_acquire, ptx::scope_cta, &amp;bar, phase)) {}
+            phase ^= 1;
+
+            bool stolen = ptx::clusterlaunchcontrol_query_cancel_is_canceled(result);
+            if (!stolen) break;                                     // 队列空, 退出
+            q_tile = ptx::clusterlaunchcontrol_query_cancel_get_first_ctaid_x&lt;int&gt;(result);
+            ptx::fence_proxy_async_generic_sync_restrict(
+                ptx::sem_release, ptx::space_shared, ptx::scope_cluster);
+        }
+    }
+    </code></pre>
+
+    <table>
+      <tr><th></th><th>FA v2/v3 (atomic + persistent)</th><th>FA v4 (cluster launch control)</th></tr>
+      <tr><td>负载均衡</td><td>软件 atomic, &gt;108 SM 竞争</td><td>硬件 work stealing, 0 竞争</td></tr>
+      <tr><td>Preemption</td><td>不支持</td><td>高优先级 kernel 可直接抢, 见 PG §4.12 表格</td></tr>
+      <tr><td>取消结果重叠计算</td><td>否</td><td>是 (异步 request + 当前 tile 同时算)</td></tr>
+      <tr><td>收益验证 (causal, T=32K)</td><td>baseline</td><td>TODO(on GPU)</td></tr>
+    </table>
+
+    <div class="callout danger">
+      <strong>PG §4.12.1.2 警告：</strong>
+      <code>clusterlaunchcontrol_try_cancel</code> 如果<em>已观察到</em>一次失败再发新请求是 UB。所以上面的 while-loop 必须严格按 "request → compute → wait → query" 顺序；不能在 query 后再补一次 request 又 query。生产代码要把这套包成 RAII 防呆。
+    </div>
+
+    <p>对 LLM 推理的实际影响：长 reasoning 输出会放大 causal tile 的负载不均。FA v4 + 硬件 work stealing 的价值在于把这个 imbalance 在 SM 间分散；是否改善 tail latency 要看 SM idle、CTA cancel 数和端到端 p99。</p>
+
+
+    <h3>Paged + TMA：FlashInfer 在 Hopper 上的 KV indirection 新方案</h3>
+
+    <p>12.9.4 给的 PagedAttention indirection 写法（每 token 算 <code>block_id = block_table[t / B]</code>）在 Ampere/Hopper 都能跑，但 <strong>没法配 TMA</strong>——TMA 要求一整个 64×64 tile 在 global 是连续的，paged KV 偏偏是分散的。</p>
+
+    <p>FlashInfer 2024 末的方案：用 PG v13.1 §4.11.2.2.2 的 <strong>device-side tensor map modification</strong>，让 kernel 内部按需修改 TMA descriptor 的 <code>global_address</code> 字段：</p>
+
+    <pre><code class="language-cpp">// nvcc -arch sm_90a   (仅 Hopper+)
+    #include &lt;cuda/ptx&gt;
+    namespace ptx = cuda::ptx;
+
+    __launch_bounds__(32)
+    __global__ void paged_fa_load(
+        const __grid_constant__ CUtensorMap template_tmap,    // 通用模板
+        const void* const* page_ptrs,                          // 每 page 的物理地址
+        const int* block_table,                                // 逻辑 → page id
+        __half* dst_smem, int t_logical)
+    {
+        __shared__ alignas(128) CUtensorMap tmap;
+        if (threadIdx.x == 0) {
+            tmap = template_tmap;                              // copy template
+            int page_id = block_table[t_logical / 16];
+            // 把 global_address 字段就地改成这个 page 的物理地址
+            ptx::tensormap_replace_global_address(
+                ptx::space_shared, &amp;tmap, page_ptrs[page_id]);
+        }
+        __syncwarp();
+
+        // release-acquire fence (PG §4.11.2.2.3 强制)
+        ptx::n32_t&lt;128&gt; bytes_128;
+        ptx::tensormap_cp_fenceproxy(
+            ptx::sem_release, ptx::scope_cta, &amp;tmap, &amp;tmap, bytes_128);
+
+        // 现在可以用 tmap 触发 TMA, 像普通 dense 加载一样
+        if (threadIdx.x == 0) {
+            int crd[2] = {0, (t_logical % 16) * D_head};
+            ptx::cp_async_bulk_tensor(
+                ptx::space_shared, ptx::space_global,
+                dst_smem, &amp;tmap, crd, /*barrier*/ ...);
+        }
+    }
+    </code></pre>
+
+    <div class="callout warn">
+      <strong>三条 PG v13.1 §4.11.2.2 死规则：</strong>
+      <ol>
+        <li>device 端只能修改 <strong>tiled-type</strong> tensor map（其他类型只能 host 端 encode）。</li>
+        <li>修改必须在 shared memory 里做（不能直接改 global 上的 tensor map）。</li>
+        <li>release-acquire fence (<code>tensormap_cp_fenceproxy</code>) 必须在 修改后 + 使用前 完整配对，否则 tensor map proxy 不一致 → kernel 静默错误数据。</li>
+      </ol>
+    </div>
+
+    <table>
+      <tr><th>方案</th><th>K/V indirection 开销</th><th>TMA 加载</th><th>典型场景</th></tr>
+      <tr><td>vLLM 原版 (per-token indirection)</td><td>TODO(on GPU)</td><td>否 (用 cp.async)</td><td>Ampere, Hopper baseline</td></tr>
+      <tr><td>FlashInfer (per-tile tensormap modify)</td><td>TODO(on GPU)</td><td>是</td><td>Hopper 长 context decode</td></tr>
+      <tr><td>FA v3 风格 contiguous KV gather</td><td>0</td><td>是</td><td>仅 prefill / 已合并 KV</td></tr>
+    </table>
+
+    <p>比较 vLLM 原版 paged attention 与 FlashInfer paged-TMA 时，固定模型、batch、context、KV layout 和 page size，记录每 step 时间、L2 hit、TMA sector、register spill 与 page table load 数。</p>
+
+    <pre class="mermaid">
+    graph LR
+        BT["block_table[req][t/16]<br/>(int32 per token)"] --> Mod["device-side<br/>tensormap_replace_global_address"]
+        Mod --> Fence["release-acquire<br/>fence_proxy_tensormap"]
+        Fence --> TMA["cp.async.bulk.tensor<br/>(连续 16 token 一次搬)"]
+        TMA --> Smem["Ks[i] in shared (swizzle 128B)"]
+        Smem --> WGMMA["consumer warpgroup<br/>wgmma + online softmax"]
+        style Mod fill:#f3f1e8,stroke:#a86420
+        style WGMMA fill:#f3f1e8,stroke:#2f5d3a
+    </pre>
+
+    <p>这套机制也解释了为什么 MLA 的 c_kv tile 更适合 TMA：tile 更宽时，单次搬运的事务字节更大，固定开销更容易被摊薄。真实带宽利用率仍然需要 profile。</p>
+
+
+    <h3>Sliding window 在 cluster launch control 下的硬件级跳过</h3>
+
+    <p>12.9.5 的 sliding window 实现用 <code>continue</code> 跳过 out-of-window tile，但 block 已经被调度上 SM、shared memory 已分配、Q tile 已加载——只是<strong>不做计算</strong>。对 W=4K、T=128K 的 long context，~97% 的 (Q, K/V) tile 组合是 out-of-window，浪费在 launch + idle 上的成本不可忽略。</p>
+
+    <p>PG v13.1 §4.12 的 cluster launch control 提供"在 block 进入计算前主动取消自己"的能力：</p>
+
+    <pre><code class="language-cpp">// FA v4 sliding window 风格 (Blackwell sm_100+)
+    __global__ void fa_sliding_window_workstealing(
+        const __half* Q, const __half* K, const __half* V, __half* O,
+        int T, int W, float scale)
+    {
+        namespace cg  = cooperative_groups;
+        namespace ptx = cuda::ptx;
+
+        __shared__ uint4 result;
+        __shared__ uint64_t bar;
+        int phase = 0;
+        if (cg::thread_block::thread_rank() == 0) ptx::mbarrier_init(&amp;bar, 1);
+
+        int q_tile = blockIdx.x;
+        int kv_tile = blockIdx.y;
+
+        while (true) {
+            __syncthreads();
+            // 1) 算 sliding window 是否覆盖
+            int q_lo = q_tile * Br, q_hi = q_lo + Br;
+            int k_lo = kv_tile * Bc, k_hi = k_lo + Bc;
+            bool in_window = (k_hi &gt; max(0, q_lo - W + 1)) &amp;&amp; (k_lo &lt; q_hi);
+
+            if (!in_window) {
+                // 2) 这个 (q_tile, kv_tile) 不用算 → 主动让出, 抢别的 tile
+                if (cg::thread_block::thread_rank() == 0) {
+                    cg::invoke_one(cg::coalesced_threads(),
+                        [&amp;]() { ptx::clusterlaunchcontrol_try_cancel(&amp;result, &amp;bar); });
+                    ptx::mbarrier_arrive_expect_tx(
+                        ptx::sem_relaxed, ptx::scope_cta, ptx::space_shared,
+                        &amp;bar, sizeof(uint4));
+                }
+                while (!ptx::mbarrier_try_wait_parity(
+                          ptx::sem_acquire, ptx::scope_cta, &amp;bar, phase)) {}
+                phase ^= 1;
+
+                bool stolen = ptx::clusterlaunchcontrol_query_cancel_is_canceled(result);
+                if (!stolen) return;       // 全队列扫完仍是 out-of-window, 退出
+                q_tile  = ptx::clusterlaunchcontrol_query_cancel_get_first_ctaid_x&lt;int&gt;(result);
+                kv_tile = ptx::clusterlaunchcontrol_query_cancel_get_first_ctaid_y&lt;int&gt;(result);
+                continue;
+            }
+
+            // 3) in_window — 正常 FA 计算
+            fa_compute_tile(q_tile, kv_tile, ...);
+            break;          // 此 SM 这次只算一个 in-window tile, 下次 launch 由 scheduler 决定
+        }
+    }
+    </code></pre>
+
+    <div class="callout tip">
+      <strong>与软件 skip (12.9.5) 的对比：</strong>
+      <ul>
+        <li>软件 skip：~97% block 被调度上 SM、加载 Q、判 if、退出，每次仍消耗 launch + L1 cache pollution。</li>
+        <li>硬件 cancel：~97% block 在被调度前已被 cancel 重指派到 in-window tile，<strong>SM idle 几乎归零</strong>。</li>
+      </ul>
+      对 T=128K、W=4K 这类长上下文滑窗场景，应记录软件 skip 与硬件 cancel 的被调度 block 数、取消 block 数、SM idle 和单 step 时间。
+    </div>
+
+    <table>
+      <tr><th>attention 变体</th><th>软件 skip 占比</th><th>FA v4 cancel 收益</th></tr>
+      <tr><td>Dense (无 mask)</td><td>0%</td><td>TODO(on GPU)</td></tr>
+      <tr><td>Causal</td><td>按 tile 位置变化</td><td>TODO(on GPU)</td></tr>
+      <tr><td>Sliding window W=4K, T=32K</td><td>按 <code>1 - W/T</code> 估算</td><td>TODO(on GPU)</td></tr>
+      <tr><td>Sliding window W=4K, T=128K</td><td>按 <code>1 - W/T</code> 估算</td><td>TODO(on GPU)</td></tr>
+      <tr><td>NSA / MoBA (top-k 块)</td><td>取决于 top-k 块数</td><td>TODO(on GPU)</td></tr>
+    </table>
+
+    <p>这是为什么 12.10.7 把 sparse / sliding window attention 单独标"等 FA v4 或自己写"——硬件原语刚出，主流库还没适配，自己写就有窗口。学完本节你已经看懂这套硬件原语的"为什么"，下一步去读 FA v4 RFC (<code>github.com/Dao-AILab/flash-attention/issues</code> 跟踪) 应该不会再被生词卡住。</p>
+
+    <h2 id="next" data-section="next">下一章导览</h2>
+    <p>第 13 章补齐 RoPE、SwiGLU、KV cache 与 sampling，为完整推理循环准备最后一组零件。</p>
 
     <nav class="chapter-nav">
       <a class="prev" href="../ch11-attention/index.html"><span class="label">上一章</span>← 11 · Attention 入门</a>
