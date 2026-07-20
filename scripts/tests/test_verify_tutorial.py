@@ -219,16 +219,37 @@ class DocumentContractTests(unittest.TestCase):
 
 
 class ReadmeContractTests(unittest.TestCase):
+    def test_reports_chapter_without_matched_exercise_pair(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RepoFixture(Path(tmp))
+
+            diagnostics = check_readmes(fixture.root, fixture.manifest)
+
+            self.assertIn("README_EXERCISE_PAIR", {item.code for item in diagnostics})
+
     def test_reports_every_unindexed_cuda_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fixture = RepoFixture(Path(tmp))
             exercises = fixture.code_dir / "exercises"
             exercises.mkdir()
             (fixture.code_dir / "main.cu").write_text("// main\n", encoding="utf-8")
+            (exercises / "00_pair_starter.cu").write_text(
+                "// starter\n",
+                encoding="utf-8",
+            )
+            (exercises / "00_pair_solution.cu").write_text(
+                "// solution\n",
+                encoding="utf-8",
+            )
             missing = exercises / "01_task_starter.cu"
             missing.write_text("// exercise\n", encoding="utf-8")
             (fixture.code_dir / "README.md").write_text(
-                "# Chapter\n\n`main.cu`\n",
+                (
+                    "# Chapter\n\n"
+                    "`main.cu`\n"
+                    "`00_pair_starter.cu`\n"
+                    "`00_pair_solution.cu`\n"
+                ),
                 encoding="utf-8",
             )
 
@@ -316,6 +337,108 @@ class CudaContractTests(unittest.TestCase):
 
             self.assertEqual([], diagnostics)
 
+    def test_accepts_same_line_event_create_and_noexcept_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RepoFixture(Path(tmp))
+            source = fixture.code_dir / "timer.cu"
+            source.write_text(
+                valid_cuda_source(
+                    "struct Timer {\n"
+                    "  cudaEvent_t event;\n"
+                    "  Timer() { CUDA_CHECK(cudaEventCreate(&event)); }\n"
+                    "  ~Timer() { CUDA_CHECK_NOEXCEPT(cudaEventDestroy(event)); }\n"
+                    "};\n"
+                    "int main() { Timer timer; return 0; }"
+                ),
+                encoding="utf-8",
+            )
+
+            diagnostics = check_cuda(fixture.root, fixture.manifest)
+
+            self.assertEqual([], diagnostics)
+
+    def test_rejects_raw_event_destroy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RepoFixture(Path(tmp))
+            source = fixture.code_dir / "raw_cleanup.cu"
+            source.write_text(
+                valid_cuda_source(
+                    "int main() {\n"
+                    "  cudaEvent_t event;\n"
+                    "  CUDA_CHECK(cudaEventCreate(&event));\n"
+                    "  cudaEventDestroy(event);\n"
+                    "  return 0;\n"
+                    "}"
+                ),
+                encoding="utf-8",
+            )
+
+            diagnostics = check_cuda(fixture.root, fixture.manifest)
+
+            self.assertIn("CUDA_API_UNCHECKED", {item.code for item in diagnostics})
+
+    def test_rejects_multiline_cuda_check_call(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RepoFixture(Path(tmp))
+            source = fixture.code_dir / "multiline.cu"
+            source.write_text(
+                valid_cuda_source(
+                    "int main() {\n"
+                    "  cudaEvent_t event;\n"
+                    "  CUDA_CHECK(\n"
+                    "      cudaEventCreate(&event));\n"
+                    "  return 0;\n"
+                    "}"
+                ),
+                encoding="utf-8",
+            )
+
+            diagnostics = check_cuda(fixture.root, fixture.manifest)
+
+            self.assertIn("CUDA_API_UNCHECKED", {item.code for item in diagnostics})
+
+    def test_accepts_async_launch_check_for_capture_safe_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RepoFixture(Path(tmp))
+            source = fixture.code_dir / "async_launch.cu"
+            source.write_text(
+                valid_cuda_source(
+                    "__global__ void kernel() {}\n"
+                    "int main() {\n"
+                    "  kernel<<<1, 1>>>();\n"
+                    "  KERNEL_CHECK_ASYNC();\n"
+                    "  return 0;\n"
+                    "}"
+                ),
+                encoding="utf-8",
+            )
+
+            diagnostics = check_cuda(fixture.root, fixture.manifest)
+
+            self.assertEqual([], diagnostics)
+
+    def test_accepts_multiline_kernel_launch_followed_by_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RepoFixture(Path(tmp))
+            source = fixture.code_dir / "multiline_launch.cu"
+            source.write_text(
+                valid_cuda_source(
+                    "__global__ void kernel(int, int) {}\n"
+                    "int main() {\n"
+                    "  kernel<<<1, 1>>>(\n"
+                    "      1,\n"
+                    "      2);\n"
+                    "  KERNEL_CHECK();\n"
+                    "  return 0;\n"
+                    "}"
+                ),
+                encoding="utf-8",
+            )
+
+            diagnostics = check_cuda(fixture.root, fixture.manifest)
+
+            self.assertEqual([], diagnostics)
+
 
 class FactContractTests(unittest.TestCase):
     def test_rejects_banned_stale_version_phrase(self) -> None:
@@ -368,6 +491,18 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fixture = RepoFixture(Path(tmp))
             fixture.write_manifest()
+            exercises = fixture.code_dir / "exercises"
+            exercises.mkdir()
+            (exercises / "01_task_starter.cu").write_text("// starter\n", encoding="utf-8")
+            (exercises / "01_task_solution.cu").write_text("// solution\n", encoding="utf-8")
+            (fixture.code_dir / "README.md").write_text(
+                (
+                    "# Chapter 01\n\n"
+                    "`01_task_starter.cu`\n"
+                    "`01_task_solution.cu`\n"
+                ),
+                encoding="utf-8",
+            )
             output = io.StringIO()
 
             with redirect_stdout(output):

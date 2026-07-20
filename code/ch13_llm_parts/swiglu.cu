@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 实现支持 partial final block 的 SwiGLU activation
+ * 参数: T=17, H=1003（源码内）
+ * 预期输出: SwiGLU CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch13-llm-parts/index.html#swiglu
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // swiglu.cu — SwiGLU activation (Llama-style FFN).
 //
@@ -21,7 +28,7 @@ __global__ void swiglu_kernel(const float* G, const float* U, float* O, int n) {
 }
 
 int main() {
-    int T = 1024, H = 4096;
+    int T = 17, H = 1003;
     int n = T * H;
     auto hG = make_random(n, 1, 0.5f);
     auto hU = make_random(n, 2, 0.5f);

@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 使用 block reduction 实现 greedy argmax
+ * 参数: V=50257（源码内）
+ * 预期输出: GPU token id 与 CPU argmax 一致
+ * 对应 HTML 锚点: docs/ch13-llm-parts/index.html#sampling
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // sampling.cu — greedy / top-k argmax sampling for next-token prediction.
 //
@@ -36,7 +43,7 @@ __global__ void greedy_argmax(const float* logits, int* out_idx, int V) {
 }
 
 int main() {
-    int V = 50272;
+    int V = 50257;
     auto h = make_random(V, 1, 5.0f);
     int ref = cpu_ref::argmax(h.data(), V);
 

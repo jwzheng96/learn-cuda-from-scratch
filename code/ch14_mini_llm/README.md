@@ -16,6 +16,23 @@ make ARCH=sm_80
 ./mini_llm --weights=../../data/gpt2-small.bin --tokens=15496,11,612,318 --max_new=10
 ```
 
+需要采集端到端 decode timeline 时打开 profiler range：
+```bash
+make ARCH=sm_80                 # 默认带 NVTX; 缺 libnvToolsExt 时用 make NVTX=0
+nsys profile --stats=true \
+  --trace=cuda,nvtx,osrt \
+  --capture-range=cudaProfilerApi \
+  --capture-range-end=stop \
+  --force-overwrite=true \
+  -o mini_llm_decode \
+  ./mini_llm --weights=../../data/gpt2-small.bin \
+             --tokens=15496,11,612,318 \
+             --max_new=4 \
+             --profile
+```
+
+NVTX range 会标出 `decode_loop`、`layer_N`、`attention/*`、`mlp/*`、`logits/*`、`sampler/*`，方便和第 15 章的 Nsight Systems 工作流对应。
+
 3. token id ↔ 文本：本程序输入输出都是 GPT-2 BPE token id。
    解码/编码用 Python：
 ```python
@@ -32,6 +49,7 @@ print(tok.decode([15496, 11, 612, 318, 1043, 257, 1810, 2950, 287]))
 - 朴素 attention，非 FlashAttention（O(T²) 显存，但实现简单）
 - 无 KV cache（每步重算 prompt+answer 全前向 → 慢，O(T³) total，但代码短）
 - 只支持 batch=1
+- 默认支持 NVTX 标注；`--profile` 只控制 `cudaProfilerStart/Stop` 的采集范围，不改变生成逻辑
 
 ## 改进路径（练习题）
 
@@ -40,3 +58,9 @@ print(tok.decode([15496, 11, 612, 318, 1043, 257, 1810, 2950, 287]))
 3. **FlashAttention 替换朴素 attention**：直接用 Ch12 的 kernel。
 4. **Triton 端到端**：用 Triton 重写整个 forward，对比代码量。
 5. **接入 sentencepiece tokenizer**：让程序接受 prompt 字符串。
+
+## 文件索引
+
+- `mini_llm.cu`：手写 GPT-2 small 推理主程序与内置 toy self-test。
+- `01_kv_cache_index_starter.cu`：补全 KV cache 的 layer/head/token/dim 偏移。
+- `01_kv_cache_index_solution.cu`：验证多层、多 head、多个 token 的偏移无冲突。

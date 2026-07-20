@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 实现每线程 8x8 register-tiled GEMM
+ * 参数: --M=37 --N=53 --K=29
+ * 预期输出: register-tile CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch09-gemm/index.html#reg-tile
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // gemm_register_tile.cu — 2D register-tiled GEMM (BM=128, BN=128, BK=16, TM=TN=8).
 //
@@ -86,9 +93,9 @@ __global__ void gemm_reg_tile(const float* A, const float* B, float* C,
 }
 
 int main(int argc, char** argv) {
-    int M = arg_int(argc, argv, "M", 2048);
-    int N = arg_int(argc, argv, "N", 2048);
-    int K = arg_int(argc, argv, "K", 2048);
+    int M = arg_int(argc, argv, "M", 37);
+    int N = arg_int(argc, argv, "N", 53);
+    int K = arg_int(argc, argv, "K", 29);
     auto hA = make_random(M * K, 1, 0.01f);
     auto hB = make_random(K * N, 2, 0.01f);
     std::vector<float> hC(M * N), href(M * N);
@@ -104,10 +111,8 @@ int main(int argc, char** argv) {
     float ms = t.ms();
     dC.copy_to_host(hC.data());
 
-    if (M <= 512) {
-        cpu_ref::gemm(hA.data(), hB.data(), href.data(), M, N, K);
-        report("gemm_reg_tile", allclose(hC, href, 1e-2f, 1e-2f));
-    }
+    cpu_ref::gemm(hA.data(), hB.data(), href.data(), M, N, K);
+    report("gemm_reg_tile", allclose(hC, href, 1e-2f, 1e-2f));
     std::printf("reg-tile  MNK=%dx%dx%d  %.3f ms  %.1f GFLOPS\n",
                 M, N, K, ms, gflops(matmul_ops(M, N, K), ms));
     return 0;

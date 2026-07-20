@@ -12,3 +12,8 @@ make ARCH=sm_80 bench      # 多 size 性能曲线
 ```
 
 教程: [`docs/ch09-gemm/index.html`](../../docs/ch09-gemm/index.html)
+
+## 练习
+
+- `01_wmma_shape_guard_starter.cu`：补全 WMMA shape 前置检查。
+- `01_wmma_shape_guard_solution.cu`：拒绝非法尺寸并验证合法 padded shape。

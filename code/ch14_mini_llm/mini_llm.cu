@@ -1,7 +1,14 @@
+/*
+ * 学习目标: 串联手写 kernel 完成 GPT-2 small 教学推理与 toy self-test
+ * 参数: --weights=PATH --tokens=CSV --max_new=16 --self-test --seed=1234
+ * 预期输出: 正常模式输出 tokens；self-test 最终 logits CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch14-mini-llm/index.html#code
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // mini_llm.cu — minimum GPT-2 (small) end-to-end inference, fp32 path.
 //
-// 教学目标:
+// 学习目标:
 //   把前面 1-13 章写过的所有 kernel 串成一个能跑的 LLM:
 //     load weights (fp16 on disk -> fp32 on GPU for simplicity)
 //     loop over prompt tokens + new tokens:
@@ -16,6 +23,17 @@
 //       final LayerNorm
 //       logits = h @ wte^T
 //       sample (greedy)
+//
+// 参数:
+//   --weights=../../data/gpt2-small.bin
+//   --tokens=15496,11,612,318
+//   --max_new=16
+//   --profile    enable cudaProfilerStart/Stop around the decode loop
+//
+// 预期输出:
+//   [mini_llm] cfg: ...
+//   [mini_llm] step 0 -> ...
+//   [mini_llm] final tokens: ...
 //
 // 简化:
 //   - fp32 全程 (内存 4x 不省, 但少一个 fp16 调试维度)
@@ -33,8 +51,10 @@
 #include "../common/cpu_ref.h"
 #include "../common/check.h"
 #include <cuda_fp16.h>
+#include <cuda_profiler_api.h>
 #include <cstdio>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <vector>
@@ -42,6 +62,35 @@
 #include <cmath>
 #include <cfloat>
 #include <sstream>
+
+#if defined(USE_NVTX)
+  #if __has_include(<nvtx3/nvToolsExt.h>)
+    #include <nvtx3/nvToolsExt.h>
+    #define CH14_HAS_NVTX 1
+  #elif __has_include(<nvToolsExt.h>)
+    #include <nvToolsExt.h>
+    #define CH14_HAS_NVTX 1
+  #endif
+#endif
+
+#ifndef CH14_HAS_NVTX
+  #define CH14_HAS_NVTX 0
+#endif
+
+struct NvtxRange {
+    explicit NvtxRange(const char* name) {
+#if CH14_HAS_NVTX
+        nvtxRangePushA(name);
+#else
+        (void)name;
+#endif
+    }
+    ~NvtxRange() {
+#if CH14_HAS_NVTX
+        nvtxRangePop();
+#endif
+    }
+};
 
 // ---- model config ----
 struct GPT2Cfg {
@@ -264,12 +313,17 @@ __global__ void greedy_argmax(const float* logits, int* out, int V) {
     if (tid == 0) *out = idxs[0];
 }
 
+__global__ void gemv_logits(const float* x, const float* wte, float* logits, int D, int V);
+
 // ====================  HOST FORWARD  ==================================
 
-void forward(const Weights& W, const std::vector<int>& tokens_h, int T_total, int* out_id) {
+void forward(const Weights& W, const std::vector<int>& tokens_h, int step_id, int* out_id) {
     auto& C = W.cfg;
     int T = (int)tokens_h.size();
     int D = C.d_model;
+    std::string forward_name = "decode/step_" + std::to_string(step_id) +
+                               "/T_" + std::to_string(T);
+    NvtxRange forward_range(forward_name.c_str());
 
     DeviceBuffer<int>   d_tok(T);    d_tok.copy_from_host(tokens_h.data());
     DeviceBuffer<float> x(T * D), tmp(T * D), normed(T * D);
@@ -281,21 +335,32 @@ void forward(const Weights& W, const std::vector<int>& tokens_h, int T_total, in
     // embed
     dim3 eb(64);
     dim3 eg(T, (D + 63) / 64);
-    embed_kernel<<<eg, eb>>>(W.wte.ptr, W.wpe.ptr, d_tok.ptr, x.ptr, T, D, C.vocab_size);
-    KERNEL_CHECK();
+    {
+        NvtxRange range("embed/wte_plus_wpe");
+        embed_kernel<<<eg, eb>>>(W.wte.ptr, W.wpe.ptr, d_tok.ptr, x.ptr, T, D, C.vocab_size);
+        KERNEL_CHECK();
+    }
 
     for (int l = 0; l < C.n_layer; ++l) {
         const auto& B = W.blocks[l];
+        std::string layer_name = "layer_" + std::to_string(l);
+        NvtxRange layer_range(layer_name.c_str());
         // ---- LN1 -> normed ----
-        layernorm_row<<<T, 256>>>(x.ptr, B.ln1_w.ptr, B.ln1_b.ptr, normed.ptr, T, D, 1e-5f);
-        KERNEL_CHECK();
+        {
+            NvtxRange range("ln1");
+            layernorm_row<<<T, 256>>>(x.ptr, B.ln1_w.ptr, B.ln1_b.ptr, normed.ptr, T, D, 1e-5f);
+            KERNEL_CHECK();
+        }
 
         // ---- QKV = normed @ qkv_w + qkv_b ----
         dim3 mb(32, 32), mg((3*D + 31)/32, (T + 31)/32);
-        matmul_kernel<<<mg, mb>>>(normed.ptr, B.qkv_w.ptr, qkv.ptr, T, 3*D, D);
-        KERNEL_CHECK();
-        bias_add<<<dim3(T, (3*D + 255)/256), 256>>>(qkv.ptr, B.qkv_b.ptr, T, 3*D);
-        KERNEL_CHECK();
+        {
+            NvtxRange range("attention/qkv_matmul");
+            matmul_kernel<<<mg, mb>>>(normed.ptr, B.qkv_w.ptr, qkv.ptr, T, 3*D, D);
+            KERNEL_CHECK();
+            bias_add<<<dim3(T, (3*D + 255)/256), 256>>>(qkv.ptr, B.qkv_b.ptr, T, 3*D);
+            KERNEL_CHECK();
+        }
 
         // qkv layout: (T, 3, H, Dh)  We treat it as Q | K | V via offsets:
         // Q = qkv.ptr + 0,  stride per-token = 3*D
@@ -305,73 +370,104 @@ void forward(const Weights& W, const std::vector<int>& tokens_h, int T_total, in
         // (省一次 split kernel, 直接传指针 + stride 也可, 这里 explicit.)
         DeviceBuffer<float> Q(T*D), K(T*D), V(T*D);
         // split via cudaMemcpyAsync (D2D)
-        for (int t = 0; t < T; ++t) {
-            CUDA_CHECK(cudaMemcpy(Q.ptr + t*D, qkv.ptr + t*3*D + 0*D, D*sizeof(float), cudaMemcpyDeviceToDevice));
-            CUDA_CHECK(cudaMemcpy(K.ptr + t*D, qkv.ptr + t*3*D + 1*D, D*sizeof(float), cudaMemcpyDeviceToDevice));
-            CUDA_CHECK(cudaMemcpy(V.ptr + t*D, qkv.ptr + t*3*D + 2*D, D*sizeof(float), cudaMemcpyDeviceToDevice));
+        {
+            NvtxRange range("attention/qkv_split_d2d");
+            for (int t = 0; t < T; ++t) {
+                CUDA_CHECK(cudaMemcpy(Q.ptr + t*D, qkv.ptr + t*3*D + 0*D, D*sizeof(float), cudaMemcpyDeviceToDevice));
+                CUDA_CHECK(cudaMemcpy(K.ptr + t*D, qkv.ptr + t*3*D + 1*D, D*sizeof(float), cudaMemcpyDeviceToDevice));
+                CUDA_CHECK(cudaMemcpy(V.ptr + t*D, qkv.ptr + t*3*D + 2*D, D*sizeof(float), cudaMemcpyDeviceToDevice));
+            }
         }
 
         // ---- MHA causal ----
         dim3 ag(T, C.n_head);
         size_t shm = T * sizeof(float);
-        mha_naive<<<ag, 128, shm>>>(Q.ptr, K.ptr, V.ptr, attn_out.ptr,
-                                     T, C.n_head, C.head_dim, 1.f / std::sqrt(float(C.head_dim)));
-        KERNEL_CHECK();
+        {
+            NvtxRange range("attention/mha_naive_causal");
+            mha_naive<<<ag, 128, shm>>>(Q.ptr, K.ptr, V.ptr, attn_out.ptr, T, C.n_head, C.head_dim, 1.f / std::sqrt(float(C.head_dim)));
+            KERNEL_CHECK();
+        }
 
         // ---- proj = attn_out @ proj_w + proj_b ----
         dim3 pg((D + 31)/32, (T + 31)/32);
-        matmul_kernel<<<pg, mb>>>(attn_out.ptr, B.proj_w.ptr, proj_out.ptr, T, D, D);
-        bias_add<<<dim3(T, (D + 255)/256), 256>>>(proj_out.ptr, B.proj_b.ptr, T, D);
-        KERNEL_CHECK();
+        {
+            NvtxRange range("attention/out_proj");
+            matmul_kernel<<<pg, mb>>>(attn_out.ptr, B.proj_w.ptr, proj_out.ptr, T, D, D);
+            KERNEL_CHECK();
+            bias_add<<<dim3(T, (D + 255)/256), 256>>>(proj_out.ptr, B.proj_b.ptr, T, D);
+            KERNEL_CHECK();
+        }
 
         // ---- x += proj_out (residual) ----
-        residual_add<<<(T*D + 255)/256, 256>>>(x.ptr, proj_out.ptr, T*D);
+        {
+            NvtxRange range("attention/residual");
+            residual_add<<<(T*D + 255)/256, 256>>>(x.ptr, proj_out.ptr, T*D);
+            KERNEL_CHECK();
+        }
 
         // ---- LN2 ----
-        layernorm_row<<<T, 256>>>(x.ptr, B.ln2_w.ptr, B.ln2_b.ptr, normed.ptr, T, D, 1e-5f);
+        {
+            NvtxRange range("ln2");
+            layernorm_row<<<T, 256>>>(x.ptr, B.ln2_w.ptr, B.ln2_b.ptr, normed.ptr, T, D, 1e-5f);
+            KERNEL_CHECK();
+        }
 
         // ---- FF (D -> 4D -> D) ----
         dim3 fg1((C.d_ff + 31)/32, (T + 31)/32);
-        matmul_kernel<<<fg1, mb>>>(normed.ptr, B.fc_w.ptr, ff_mid.ptr, T, C.d_ff, D);
-        bias_add<<<dim3(T, (C.d_ff + 255)/256), 256>>>(ff_mid.ptr, B.fc_b.ptr, T, C.d_ff);
-        gelu_kernel<<<(T*C.d_ff + 255)/256, 256>>>(ff_mid.ptr, T*C.d_ff);
+        {
+            NvtxRange range("mlp/fc_gelu");
+            matmul_kernel<<<fg1, mb>>>(normed.ptr, B.fc_w.ptr, ff_mid.ptr, T, C.d_ff, D);
+            KERNEL_CHECK();
+            bias_add<<<dim3(T, (C.d_ff + 255)/256), 256>>>(ff_mid.ptr, B.fc_b.ptr, T, C.d_ff);
+            KERNEL_CHECK();
+            gelu_kernel<<<(T*C.d_ff + 255)/256, 256>>>(ff_mid.ptr, T*C.d_ff);
+            KERNEL_CHECK();
+        }
         dim3 fg2((D + 31)/32, (T + 31)/32);
-        matmul_kernel<<<fg2, mb>>>(ff_mid.ptr, B.fcp_w.ptr, ff_out.ptr, T, D, C.d_ff);
-        bias_add<<<dim3(T, (D + 255)/256), 256>>>(ff_out.ptr, B.fcp_b.ptr, T, D);
-
-        residual_add<<<(T*D + 255)/256, 256>>>(x.ptr, ff_out.ptr, T*D);
+        {
+            NvtxRange range("mlp/proj_residual");
+            matmul_kernel<<<fg2, mb>>>(ff_mid.ptr, B.fcp_w.ptr, ff_out.ptr, T, D, C.d_ff);
+            KERNEL_CHECK();
+            bias_add<<<dim3(T, (D + 255)/256), 256>>>(ff_out.ptr, B.fcp_b.ptr, T, D);
+            KERNEL_CHECK();
+            residual_add<<<(T*D + 255)/256, 256>>>(x.ptr, ff_out.ptr, T*D);
+            KERNEL_CHECK();
+        }
     }
 
     // ---- final LN ----
-    layernorm_row<<<T, 256>>>(x.ptr, W.lnf_w.ptr, W.lnf_b.ptr, normed.ptr, T, D, 1e-5f);
+    {
+        NvtxRange range("final_ln");
+        layernorm_row<<<T, 256>>>(x.ptr, W.lnf_w.ptr, W.lnf_b.ptr, normed.ptr, T, D, 1e-5f);
+        KERNEL_CHECK();
+    }
     // ---- logits for the LAST token only: logits = normed[T-1, :] @ wte^T  (shape V) ----
     // matmul_kernel expects (M, N, K) row-major, so we do (1, V, D) = last_row @ wte^T.
     // wte is (V, D), so logits = last_row @ wte^T = last_row @ wte.T (V D -> D V) — emulate by
     // calling matmul with B treated as (D, V) which is wte transposed -> we already have wte (V,D).
     // 简化: 用 host-side row select 然后做 GEMV.
     DeviceBuffer<float> last_row(D);
-    CUDA_CHECK(cudaMemcpy(last_row.ptr, normed.ptr + (T-1)*D, D*sizeof(float), cudaMemcpyDeviceToDevice));
+    {
+        NvtxRange range("logits/select_last_row");
+        CUDA_CHECK(cudaMemcpy(last_row.ptr, normed.ptr + (T-1)*D, D*sizeof(float), cudaMemcpyDeviceToDevice));
+    }
     // launch matmul (1, V, D) = last_row(1,D) @ wte^T(D, V)
     // we don't have transposed wte; do (1, D) @ (D, V) by treating wte as (V, D) needs transpose.
-    // Quick fix: gemv kernel inline.
-    auto gemv = [&](){
-        // logits[v] = sum_d last_row[d] * wte[v, d]
-        // launch V/256 blocks of 256 threads, each block handles 256 vocab ids.
-    };
-    // We use a simple gemv kernel inline:
-    static int once = 0; if (!once) { once = 1; }
-    auto run_gemv = [&](){
-        // tiny inline kernel via lambda is not allowed in CUDA; declare proper kernel below.
-    };
     // see gemv_logits kernel below
-    extern __global__ void gemv_logits(const float*, const float*, float*, int, int);
-    gemv_logits<<<(C.vocab_size + 255)/256, 256>>>(last_row.ptr, W.wte.ptr, logits.ptr, D, C.vocab_size);
-    KERNEL_CHECK();
+    {
+        NvtxRange range("logits/lm_head_gemv");
+        gemv_logits<<<(C.vocab_size + 255)/256, 256>>>(last_row.ptr, W.wte.ptr, logits.ptr, D, C.vocab_size);
+        KERNEL_CHECK();
+    }
 
     // ---- greedy argmax ----
     DeviceBuffer<int> d_out(1);
-    greedy_argmax<256><<<1, 256>>>(logits.ptr, d_out.ptr, C.vocab_size);
-    CUDA_CHECK(cudaMemcpy(out_id, d_out.ptr, sizeof(int), cudaMemcpyDeviceToHost));
+    {
+        NvtxRange range("sampler/greedy_argmax");
+        greedy_argmax<256><<<1, 256>>>(logits.ptr, d_out.ptr, C.vocab_size);
+        KERNEL_CHECK();
+        CUDA_CHECK(cudaMemcpy(out_id, d_out.ptr, sizeof(int), cudaMemcpyDeviceToHost));
+    }
 }
 
 // logits[v] = sum_d x[d] * wte[v, d]  (one block per ~256 vocab ids)
@@ -392,16 +488,48 @@ std::vector<int> parse_tokens(const std::string& csv) {
     return out;
 }
 
+static int run_self_test(int seed) {
+    const int D = 31;
+    const int V = 53;
+    auto hidden = make_random(D, uint32_t(seed), 0.25f);
+    auto toy_wte = make_random(V * D, uint32_t(seed + 1), 0.25f);
+    std::vector<float> gpu_logits(V), cpu_logits(V, 0.0f);
+    for (int v = 0; v < V; ++v) {
+        for (int d = 0; d < D; ++d) {
+            cpu_logits[v] += hidden[d] * toy_wte[v * D + d];
+        }
+    }
+
+    DeviceBuffer<float> d_hidden(D), d_wte(V * D), d_logits(V);
+    d_hidden.copy_from_host(hidden.data());
+    d_wte.copy_from_host(toy_wte.data());
+    gemv_logits<<<(V + 255) / 256, 256>>>(d_hidden.ptr, d_wte.ptr, d_logits.ptr, D, V);
+    KERNEL_CHECK();
+    d_logits.copy_to_host(gpu_logits.data());
+    CheckResult result = allclose(gpu_logits, cpu_logits, 1e-5f, 1e-5f);
+    report("mini_llm_self_test_final_logits", result);
+    std::printf("[mini_llm] self-test seed=%d D=%d V=%d\n", seed, D, V);
+    return result.pass ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     std::string weights_path = "data/gpt2-small.bin";
     std::string tokens_csv   = "15496,11,612,318";   // "Hello, there is"  (gpt-2 ids)
     int max_new = 16;
+    bool profile = false;
+    bool self_test = false;
+    int seed = 1234;
 
     for (int i = 1; i < argc; ++i) {
         if (!std::strncmp(argv[i], "--weights=", 10))  weights_path = argv[i] + 10;
         else if (!std::strncmp(argv[i], "--tokens=", 9)) tokens_csv = argv[i] + 9;
         else if (!std::strncmp(argv[i], "--max_new=", 10)) max_new = std::atoi(argv[i] + 10);
+        else if (!std::strcmp(argv[i], "--profile")) profile = true;
+        else if (!std::strcmp(argv[i], "--self-test")) self_test = true;
+        else if (!std::strncmp(argv[i], "--seed=", 7)) seed = std::atoi(argv[i] + 7);
     }
+
+    if (self_test) return run_self_test(seed);
 
     Weights W; load_weights(weights_path, W);
     auto tokens = parse_tokens(tokens_csv);
@@ -409,13 +537,26 @@ int main(int argc, char** argv) {
     for (int t : tokens) std::printf("%d ", t);
     std::printf("\n");
 
-    for (int step = 0; step < max_new; ++step) {
-        if ((int)tokens.size() >= W.cfg.max_seq) break;
-        int next = 0;
-        forward(W, tokens, (int)tokens.size(), &next);
-        tokens.push_back(next);
-        std::printf("[mini_llm] step %d -> %d\n", step, next);
+    if (profile) {
+        std::printf("[mini_llm] profiling range enabled: decode loop only\n");
+        CUDA_CHECK(cudaProfilerStart());
     }
+
+    {
+        NvtxRange decode_range("decode_loop");
+        for (int step = 0; step < max_new; ++step) {
+            if ((int)tokens.size() >= W.cfg.max_seq) break;
+            std::string step_name = "decode_loop/step_" + std::to_string(step);
+            NvtxRange step_range(step_name.c_str());
+            int next = 0;
+            forward(W, tokens, step, &next);
+            tokens.push_back(next);
+            std::printf("[mini_llm] step %d -> %d\n", step, next);
+        }
+    }
+
+    if (profile) CUDA_CHECK(cudaProfilerStop());
+
     std::printf("[mini_llm] final tokens: ");
     for (int t : tokens) std::printf("%d ", t);
     std::printf("\n");

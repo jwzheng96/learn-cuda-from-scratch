@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 用单次 GEMM 生成并拆分 Q/K/V
+ * 参数: T=17, D=31（源码内）
+ * 预期输出: fused QKV CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch11-attention/index.html#fused-qkv
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // fused_qkv.cu — single GEMM produces Q, K, V from input X.
 //
@@ -47,7 +54,7 @@ __global__ void split_qkv(const float* qkv, float* q, float* k, float* v, int T,
 }
 
 int main() {
-    int T = 128, D = 256;
+    int T = 17, D = 31;
     auto hX  = make_random(T * D, 1);
     auto hW  = make_random(D * 3 * D, 2);  // [D, 3*D]
     std::vector<float> hQ(T*D), hK(T*D), hV(T*D);

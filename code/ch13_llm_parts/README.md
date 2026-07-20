@@ -12,3 +12,8 @@ make ARCH=sm_80 run
 ```
 
 教程: [`docs/ch13-llm-parts/index.html`](../../docs/ch13-llm-parts/index.html)
+
+## 练习
+
+- `01_topk_starter.cu`：补全 deterministic top-k。
+- `01_topk_solution.cu`：相同 logit 使用较小词表下标稳定打破平局。

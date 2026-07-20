@@ -10,3 +10,8 @@ make ARCH=sm_80 run
 ```
 
 教程：[`docs/ch04-arch/index.html`](../../docs/ch04-arch/index.html)
+
+## 练习
+
+- `01_warp_branch_layout_starter.cu`：重排 branch predicate，降低 warp divergence。
+- `01_warp_branch_layout_solution.cu`：对比分散与按 warp 分组布局的正确性和耗时。

@@ -13,3 +13,8 @@ make ARCH=sm_80 bench
 ```
 
 教程: [`docs/ch05-memory/index.html`](../../docs/ch05-memory/index.html)
+
+## 练习
+
+- `01_coalesce_starter.cu`：修复非合并访问的数据布局。
+- `01_coalesce_solution.cu`：合并访问与 CPU reference 的参考实现。

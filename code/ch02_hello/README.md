@@ -11,3 +11,8 @@ make ARCH=sm_80 run
 ```
 
 配套教程: [`docs/ch02-hello/index.html`](../../docs/ch02-hello/index.html)
+
+## 练习
+
+- `01_axpy_starter.cu`：补全第一个 AXPY kernel。
+- `01_axpy_solution.cu`：带 CPU reference 的参考实现。

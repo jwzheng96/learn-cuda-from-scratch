@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 实现一线程一输出元素的朴素 GEMM
+ * 参数: --M=37 --N=53 --K=29
+ * 预期输出: matmul_naive CPU/GPU allclose PASS 并打印 GFLOPS
+ * 对应 HTML 锚点: docs/ch06-tile/index.html#naive
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // matmul_naive.cu — the simplest possible matmul, 1 thread per output cell.
 //
@@ -25,9 +32,9 @@ __global__ void matmul_naive(const float* A, const float* B, float* C,
 }
 
 int main(int argc, char** argv) {
-    int M = arg_int(argc, argv, "M", 1024);
-    int N = arg_int(argc, argv, "N", 1024);
-    int K = arg_int(argc, argv, "K", 1024);
+    int M = arg_int(argc, argv, "M", 37);
+    int N = arg_int(argc, argv, "N", 53);
+    int K = arg_int(argc, argv, "K", 29);
 
     auto hA = make_random(M * K, 1, 0.01f);
     auto hB = make_random(K * N, 2, 0.01f);

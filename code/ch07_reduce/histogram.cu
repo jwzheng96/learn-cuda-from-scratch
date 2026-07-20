@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 比较 global 与 shared-memory privatized histogram
+ * 参数: N=16777216（源码内）
+ * 预期输出: 两个 256-bin histogram 均与 CPU reference 一致
+ * 对应 HTML 锚点: docs/ch07-reduce/index.html#atomics
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // histogram.cu — 256-bin histogram via shared-mem atomics + global atomicAdd.
 //
@@ -34,8 +41,13 @@ __global__ void hist_shared(const unsigned char* in, unsigned int* hist, int n) 
 int main() {
     int N = 1 << 24;
     std::vector<unsigned char> h(N);
+    std::vector<unsigned int> href(BINS, 0);
     uint32_t s = 1;
-    for (int i = 0; i < N; ++i) { s = s * 1664525 + 1013904223; h[i] = s & 0xFF; }
+    for (int i = 0; i < N; ++i) {
+        s = s * 1664525 + 1013904223;
+        h[i] = s & 0xFF;
+        ++href[h[i]];
+    }
 
     unsigned char* din; CUDA_CHECK(cudaMalloc(&din, N));
     CUDA_CHECK(cudaMemcpy(din, h.data(), N, cudaMemcpyHostToDevice));
@@ -50,17 +62,22 @@ int main() {
         std::vector<unsigned int> hh(BINS);
         CUDA_CHECK(cudaMemcpy(hh.data(), dhist, BINS * sizeof(unsigned int),
                               cudaMemcpyDeviceToHost));
-        long total = 0; for (auto v : hh) total += v;
-        std::printf("  %-15s %.3f ms  total=%ld (expect %d)\n",
-                    name, ms, total, N);
+        std::printf("[%s] %s\n", name, hh == href ? "PASS" : "FAIL");
+        std::printf("  %-15s %.3f ms\n", name, ms);
     };
 
     int block = 256;
     int grid_g = (N + block - 1) / block;
     int grid_s = 1024;   // grid-stride
 
-    bench("global atomic", [&] { hist_global<<<grid_g, block>>>(din, dhist, N); });
-    bench("shared local",  [&] { hist_shared<<<grid_s, block>>>(din, dhist, N); });
+    bench("global atomic", [&] {
+        hist_global<<<grid_g, block>>>(din, dhist, N);
+        KERNEL_CHECK();
+    });
+    bench("shared local",  [&] {
+        hist_shared<<<grid_s, block>>>(din, dhist, N);
+        KERNEL_CHECK();
+    });
 
     CUDA_CHECK(cudaFree(din));
     CUDA_CHECK(cudaFree(dhist));

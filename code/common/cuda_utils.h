@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -66,9 +67,30 @@ constexpr int cudaMemcpyDeviceToDevice = 3;
     }                                                                          \
 } while (0)
 
+inline void cuda_check_noexcept(cudaError_t status,
+                                const char* call,
+                                const char* file,
+                                int line) noexcept {
+    if (status != cudaSuccess) {
+        std::fprintf(stderr, "CUDA cleanup error at %s:%d: %s: %s\n",
+                     file, line, call, cudaGetErrorString(status));
+        std::terminate();
+    }
+}
+
+#define CUDA_CHECK_NOEXCEPT(call)                                              \
+    cuda_check_noexcept((call), #call, __FILE__, __LINE__)
+
 #define KERNEL_CHECK() do {                                                    \
     CUDA_CHECK(cudaPeekAtLastError());                                         \
     CUDA_CHECK(cudaDeviceSynchronize());                                       \
+} while (0)
+
+// Capture/overlap-safe launch check. Use only when a later checked stream
+// synchronization is part of the same example; device-wide sync would either
+// invalidate stream capture or serialize intentionally concurrent work.
+#define KERNEL_CHECK_ASYNC() do {                                              \
+    CUDA_CHECK(cudaPeekAtLastError());                                         \
 } while (0)
 
 // ---- GpuTimer ---------------------------------------------------------------
@@ -85,17 +107,28 @@ constexpr int cudaMemcpyDeviceToDevice = 3;
 #ifndef CPU_ONLY
 struct GpuTimer {
     cudaEvent_t s_, e_;
-    GpuTimer()  { cudaEventCreate(&s_); cudaEventCreate(&e_); }
-    ~GpuTimer() { cudaEventDestroy(s_); cudaEventDestroy(e_); }
+    GpuTimer() {
+        CUDA_CHECK(cudaEventCreate(&s_));
+        CUDA_CHECK(cudaEventCreate(&e_));
+    }
+    ~GpuTimer() noexcept {
+        CUDA_CHECK_NOEXCEPT(cudaEventDestroy(s_));
+        CUDA_CHECK_NOEXCEPT(cudaEventDestroy(e_));
+    }
 
-    void start(cudaStream_t stream = 0) { cudaEventRecord(s_, stream); }
+    GpuTimer(const GpuTimer&) = delete;
+    GpuTimer& operator=(const GpuTimer&) = delete;
+
+    void start(cudaStream_t stream = 0) {
+        CUDA_CHECK(cudaEventRecord(s_, stream));
+    }
     void stop (cudaStream_t stream = 0) {
-        cudaEventRecord(e_, stream);
-        cudaEventSynchronize(e_);
+        CUDA_CHECK(cudaEventRecord(e_, stream));
+        CUDA_CHECK(cudaEventSynchronize(e_));
     }
     float ms() const {
         float v = 0.f;
-        cudaEventElapsedTime(&v, s_, e_);
+        CUDA_CHECK(cudaEventElapsedTime(&v, s_, e_));
         return v;
     }
 };
@@ -124,7 +157,7 @@ struct DeviceBuffer {
 
     DeviceBuffer() = default;
     explicit DeviceBuffer(size_t n) { allocate(n); }
-    ~DeviceBuffer() { free_(); }
+    ~DeviceBuffer() noexcept { release_noexcept(); }
 
     // Movable, non-copyable.
     DeviceBuffer(const DeviceBuffer&) = delete;
@@ -133,12 +166,18 @@ struct DeviceBuffer {
         o.ptr = nullptr; o.size = 0;
     }
     DeviceBuffer& operator=(DeviceBuffer&& o) noexcept {
-        if (this != &o) { free_(); ptr = o.ptr; size = o.size; o.ptr = nullptr; o.size = 0; }
+        if (this != &o) {
+            release_noexcept();
+            ptr = o.ptr;
+            size = o.size;
+            o.ptr = nullptr;
+            o.size = 0;
+        }
         return *this;
     }
 
     void allocate(size_t n) {
-        free_();
+        release_checked();
         CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&ptr), n * sizeof(T)));
         size = n;
     }
@@ -151,8 +190,19 @@ struct DeviceBuffer {
     size_t bytes() const { return size * sizeof(T); }
 
   private:
-    void free_() {
-        if (ptr) { cudaFree(ptr); ptr = nullptr; size = 0; }
+    void release_checked() {
+        if (ptr) {
+            CUDA_CHECK(cudaFree(ptr));
+            ptr = nullptr;
+            size = 0;
+        }
+    }
+    void release_noexcept() noexcept {
+        if (ptr) {
+            CUDA_CHECK_NOEXCEPT(cudaFree(ptr));
+            ptr = nullptr;
+            size = 0;
+        }
     }
 };
 

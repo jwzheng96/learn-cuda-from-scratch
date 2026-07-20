@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 使用二维 kernel 完成灰度图反相并验证边界
+ * 参数: H=479, W=641（源码内边界用例）
+ * 预期输出: image_invert CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch03-threads/index.html#exercises
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 #include "../../common/cuda_utils.h"
 #include <vector>
 #include <cstdio>
@@ -12,9 +19,10 @@ __global__ void invert_kernel(const unsigned char* in, unsigned char* out, int H
 }
 
 int main() {
-    int H = 480, W = 640;
-    std::vector<unsigned char> hin(H * W), hout(H * W);
+    int H = 479, W = 641;
+    std::vector<unsigned char> hin(H * W), hout(H * W), href(H * W);
     for (int i = 0; i < H * W; ++i) hin[i] = (unsigned char)(i & 0xff);
+    for (int i = 0; i < H * W; ++i) href[i] = 255 - hin[i];
 
     unsigned char *din, *dout;
     CUDA_CHECK(cudaMalloc(&din,  H * W));
@@ -27,8 +35,9 @@ int main() {
     KERNEL_CHECK();
 
     CUDA_CHECK(cudaMemcpy(hout.data(), dout, H * W, cudaMemcpyDeviceToHost));
-    long s_in = 0, s_out = 0;
-    for (int i = 0; i < H * W; ++i) { s_in += hin[i]; s_out += hout[i]; }
-    std::printf("sum_in + sum_out = %ld (expect %ld)\n", s_in + s_out, long(H) * W * 255);
+    bool pass = hout == href;
+    std::printf("[image_invert] %s\n", pass ? "PASS" : "FAIL");
+    CUDA_CHECK(cudaFree(din));
+    CUDA_CHECK(cudaFree(dout));
     return 0;
 }

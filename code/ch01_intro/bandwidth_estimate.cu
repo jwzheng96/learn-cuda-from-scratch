@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 比较 pageable、pinned 与 device copy 的传输带宽
+ * 参数: --MB=64 --iters=5
+ * 预期输出: 打印 H2D、D2H、D2D 的实测 GB/s
+ * 对应 HTML 锚点: docs/ch01-intro/index.html#bandwidth
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // bandwidth_estimate.cu — measure host↔device, device→device copy bandwidth.
 //

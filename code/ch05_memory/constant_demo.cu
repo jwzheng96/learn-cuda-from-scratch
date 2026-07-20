@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 比较 constant broadcast 与 global coefficient 读取
+ * 参数: N=4194304（源码内）
+ * 预期输出: 两条路径 CPU/GPU allclose PASS 并打印耗时
+ * 对应 HTML 锚点: docs/ch05-memory/index.html#constant
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // constant_demo.cu — using __constant__ memory for read-only broadcast data.
 //
@@ -13,6 +20,7 @@
 // 对应 HTML: docs/ch05-memory/index.html#constant
 // =============================================================================
 #include "../common/cuda_utils.h"
+#include "../common/check.h"
 #include <cstdio>
 
 __constant__ float c_coeff[16];
@@ -55,9 +63,15 @@ int main() {
     t.start(); for (int r = 0; r < 10; ++r) use_constant<<<grid, block>>>(dx.ptr, dy.ptr, N);
     t.stop(); KERNEL_CHECK();
     float ms_c = t.ms() / 10;
+    std::vector<float> output(N), reference(N, 60.0f);
+    dy.copy_to_host(output.data());
+    report("constant", allclose(output, reference));
+
     t.start(); for (int r = 0; r < 10; ++r) use_global  <<<grid, block>>>(d_coeff.ptr, dx.ptr, dy.ptr, N);
     t.stop(); KERNEL_CHECK();
     float ms_g = t.ms() / 10;
+    dy.copy_to_host(output.data());
+    report("global", allclose(output, reference));
 
     std::printf("__constant__ : %.3f ms\n", ms_c);
     std::printf("global       : %.3f ms\n", ms_g);

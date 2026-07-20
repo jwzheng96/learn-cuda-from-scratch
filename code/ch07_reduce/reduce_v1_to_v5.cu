@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 逐步优化 fp32 sum reduction 并保持结果正确
+ * 参数: --N=1003
+ * 预期输出: v1-v5 均与 CPU sum 在容差内 PASS
+ * 对应 HTML 锚点: docs/ch07-reduce/index.html#reduce
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // reduce_v1_to_v5.cu — Mark Harris's classic 5-stage sum reduction.
 //
@@ -114,8 +121,8 @@ float host_finalize(float* d_part, int g) {
     return float(s);
 }
 
-int main() {
-    const int N = 1 << 24;          // 16M elements = 64 MiB
+int main(int argc, char** argv) {
+    const int N = arg_int(argc, argv, "N", 1003);
     auto h = make_random(N, 42, 1e-3f);
     DeviceBuffer<float> din(N);
     din.copy_from_host(h.data());
@@ -134,13 +141,14 @@ int main() {
         float ms = t.ms() / 5;
         float sum = host_finalize(dpart.ptr, g);
         double gb = N * sizeof(float) / 1e9;
-        std::printf("  %-10s %.3f ms  %6.1f GB/s   err=%.3e\n",
-                    name, ms, gb / (ms * 1e-3), std::fabs(sum - ref));
+        report(name, allclose(&sum, &ref, 1, 1e-3f, 1e-3f));
+        std::printf("  %-10s %.3f ms  %6.1f GB/s\n",
+                    name, ms, gb / (ms * 1e-3));
     };
-    run("v1", [&]{ reduce_v1<<<g_v1, block>>>(din.ptr, dpart.ptr, N); }, g_v1);
-    run("v2", [&]{ reduce_v2<<<g_v1, block>>>(din.ptr, dpart.ptr, N); }, g_v1);
-    run("v3", [&]{ reduce_v3<<<g_v3, block>>>(din.ptr, dpart.ptr, N); }, g_v3);
-    run("v4", [&]{ reduce_v4<<<g_v3, block>>>(din.ptr, dpart.ptr, N); }, g_v3);
-    run("v5", [&]{ reduce_v5<<<g_v3, block>>>(din.ptr, dpart.ptr, N); }, g_v3);
+    run("v1", [&]{ reduce_v1<<<g_v1, block>>>(din.ptr, dpart.ptr, N); KERNEL_CHECK(); }, g_v1);
+    run("v2", [&]{ reduce_v2<<<g_v1, block>>>(din.ptr, dpart.ptr, N); KERNEL_CHECK(); }, g_v1);
+    run("v3", [&]{ reduce_v3<<<g_v3, block>>>(din.ptr, dpart.ptr, N); KERNEL_CHECK(); }, g_v3);
+    run("v4", [&]{ reduce_v4<<<g_v3, block>>>(din.ptr, dpart.ptr, N); KERNEL_CHECK(); }, g_v3);
+    run("v5", [&]{ reduce_v5<<<g_v3, block>>>(din.ptr, dpart.ptr, N); KERNEL_CHECK(); }, g_v3);
     return 0;
 }

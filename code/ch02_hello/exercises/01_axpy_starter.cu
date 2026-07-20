@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 补全支持任意长度的 SAXPY kernel 与 launch
+ * 参数: N=1003（源码内边界用例）
+ * 预期输出: 完成后 saxpy CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch02-hello/index.html#exercises
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // 练习 1: 实现 SAXPY (Single-precision A·X Plus Y)
 //   y[i] = a * x[i] + y[i],  i = 0..N-1
 //
@@ -17,7 +24,7 @@ __global__ void saxpy_kernel(float a, const float* x, float* y, int n) {
 }
 
 int main() {
-    const int N = 1 << 20;
+    const int N = 1003;
     auto hx = make_random(N, 1), hy = make_random(N, 2), hy_ref(hy);
     float a = 2.0f;
 

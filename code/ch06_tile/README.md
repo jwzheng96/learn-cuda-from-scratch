@@ -12,3 +12,8 @@ make ARCH=sm_80 bench    # 多种 size 的 GFLOPS 对比
 ```
 
 教程: [`docs/ch06-tile/index.html`](../../docs/ch06-tile/index.html)
+
+## 练习
+
+- `01_2d_block_tile_starter.cu`：补全二维 block tile 和尾部边界。
+- `01_2d_block_tile_solution.cu`：支持非整数倍矩阵尺寸的参考实现。

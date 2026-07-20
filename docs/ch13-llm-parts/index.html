@@ -15,7 +15,7 @@
       <ol start="5"><li><a href="../ch05-memory/index.html">内存层级</a></li><li><a href="../ch06-tile/index.html">Shared Memory & Tile</a></li><li><a href="../ch07-reduce/index.html">Reduction & Scan</a></li><li><a href="../ch08-async/index.html">性能分析与异步</a></li></ol>
       <div class="stage">C · LLM</div>
       <ol start="9"><li><a href="../ch09-gemm/index.html">GEMM 深入</a></li><li><a href="../ch10-softmax/index.html">Softmax & Norm</a></li><li><a href="../ch11-attention/index.html">Attention 入门</a></li><li><a href="../ch12-flashattn/index.html">FlashAttention</a></li><li><a href="../ch13-llm-parts/index.html" class="current">LLM 必备零件</a></li><li><a href="../ch14-mini-llm/index.html">Capstone Mini-LLM</a></li></ol>
-      <div class="stage">附录</div><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
+      <div class="stage">D · 推理引擎基础</div><ol start="15"><li><a href="../ch15-profiling/index.html">GPU Profiling 实战</a></li></ol><ol style="counter-reset: ch -1"><li style="list-style:none"><a href="../glossary.html">📖 术语表</a></li></ol>
     </nav>
   </aside>
 
@@ -25,7 +25,22 @@
 
     <p>本章拼齐<strong>第 14 章 Capstone</strong> 还差的算子。每个独立、简单，但少一个就跑不起来一个完整 LLM。</p>
 
-    <h2 id="rope">13.1 RoPE — Rotary Position Embedding</h2>
+    <h2 data-section="goals">学习目标</h2>
+    <ul>
+      <li>理解并实现 RoPE、SwiGLU、KV cache 与基础采样算子。</li>
+      <li>把算子形状、显存字节和 prefill/decode 阶段联系起来。</li>
+      <li>能用 CPU reference 与 allclose 验证每个 CUDA 实现，再进入端到端组装。</li>
+    </ul>
+
+    <h2 data-section="prerequisites">前置知识</h2>
+    <p>需要掌握第 7 章的 reduction/scan、第 9 章的 GEMM，以及第 10–12 章的 softmax 与 attention 数据流。</p>
+
+    <h2 data-section="concepts">核心概念</h2>
+    <p>本章关注 LLM 推理中 GEMM 和 attention 之外的必要部件，以及它们对显存容量、带宽和生成质量的影响。</p>
+
+    <h2 data-section="code">关键代码</h2>
+
+    <h3 id="rope">13.1 RoPE — Rotary Position Embedding</h3>
     <p>Llama / Mistral / Qwen 都用 RoPE 替代了 GPT-2 的绝对位置编码。
        它把 Q、K 向量看成 D/2 个复数，第 i 对复数乘以 <code>exp(j · θ_{t,i})</code>，其中
        <code>θ_{t,i} = t / base^{2i/D}</code>。</p>
@@ -49,7 +64,7 @@
       <li>可通过加大 base 或 NTK-aware 缩放<strong>外推</strong>到更长 context（Llama 2 → Llama 3 = 8K → 128K 就靠这个）</li>
     </ul>
 
-    <h2 id="swiglu">13.2 SwiGLU / SiLU — Llama FFN</h2>
+    <h3 id="swiglu">13.2 SwiGLU / SiLU — Llama FFN</h3>
     <p>GPT-2 用 <code>FFN(x) = GELU(x @ W_1) @ W_2</code>。
        Llama 用<strong>双投影 + 门控</strong>的 SwiGLU：</p>
 <pre><code>FFN(x) = ( SiLU(x @ W_gate) ⊙ (x @ W_up) ) @ W_down</code></pre>
@@ -66,7 +81,7 @@ __global__ void swiglu(const float* G, const float* U, float* O, int n) {
 
     <p>"门控"让网络学会"对某些位置让信息通过、对另一些抑制"。代价：FFN 多一个 W_gate，参数量 ~1.5×；但 hidden = 2.66·D（GPT-2 是 4·D），总参数差不多。</p>
 
-    <h2 id="kv-cache">13.3 KV Cache</h2>
+    <h3 id="kv-cache">13.3 KV Cache</h3>
     <p>自回归生成有个关键观察：第 t 步生成的 token i 时，第 t-1 步算出来的 K、V 仍然有效，<strong>不必重算</strong>。
        于是推理代码维护一个 cache：</p>
 <pre><code>K_cache shape: (n_layers, n_heads, T_max, D_head)
@@ -86,7 +101,7 @@ V_cache shape: same</code></pre>
     <p>Llama-7B (n_layers=32, n_heads=32, D_head=128, fp16) 一个 token 的 KV 占 <strong>32 × 32 × 128 × 2 × 2 B = 0.5 MB</strong>。
        T=2048 时 1 GB；batch=8、T=2048 → 8 GB。这就是为什么 KV cache 管理（PagedAttention 等）这么重要。</p>
 
-    <h2 id="sampling">13.4 Sampling 策略</h2>
+    <h3 id="sampling">13.4 Sampling 策略</h3>
 
     <h3>greedy (argmax)</h3>
 <pre><code class="language-cpp">// 简化: V <= 65536 用单 block reduce 即可
@@ -117,14 +132,17 @@ __global__ void greedy_argmax(const float* logits, int* out, int V) {
       <tr><td>temperature only</td><td>快</td><td>可调</td><td>组合用</td></tr>
     </table>
 
-    <h2>13.5 自检</h2>
+    <h2 data-section="output">运行结果</h2>
+    <p>在目标 NVIDIA GPU 上分别运行本章示例；每个程序应打印 CPU/GPU 对拍结果，性能数字保留为本机实测值，不跨 GPU 照搬。</p>
+
+    <h2 data-section="checklist">自检清单</h2>
     <details><summary>Q1: RoPE 为什么 in-place 还能正确？</summary><p>因为旋转是 pair-wise (x0, x_{D/2}) ↔ (x0', x_{D/2}')，写入新位置时旧的两个值都还在寄存器里（在 kernel 内已加载），所以 in-place 安全。</p></details>
-    <details><summary>Q2: KV cache 为什么放 GPU 显存而不是 CPU？</summary><p>attention 算 (Q_new @ K_cache^T) 要把 K_cache 全部读进 SM。放 CPU 每步都得 H2D，PCIe 慢 10×。所以 KV cache 是 LLM 显存大户。</p></details>
+    <details><summary>Q2: KV cache 为什么放 GPU 显存而不是 CPU？</summary><p>attention 算 (Q_new @ K_cache^T) 要把 K_cache 全部读进 SM。放 CPU 每步都得 H2D，PCIe / C2C 路径通常比本地 HBM 慢且延迟更高。所以 KV cache 是 LLM 显存大户。</p></details>
     <details><summary>Q3: SwiGLU 比 GELU 强多少？</summary><p>不算"强很多"。Llama 团队论文报告 +0.3 PPL 左右改善。但因为<strong>没坏处+实现简单</strong>，新模型都默认用它。</p></details>
     <details><summary>Q4: top-p 排序很贵吗？</summary><p>V=50K 完整排序确实贵。优化套路：先 top-k (k=200) 截断再排序；或者 radix-select。vLLM 实现 ~50 us / token，可接受。</p></details>
     <details><summary>Q5: prefill 和 decode 在 KV cache 上有什么区别？</summary><p>prefill（处理 prompt）：一次性算 T_prompt 个 KV 写 cache，是大 batch GEMM；decode：每步只算 1 个 KV，是 GEMV（memory-bound）。所以 LLM 服务把两者分开调度。</p></details>
 
-    <h2>13.6 练习</h2>
+    <h2 data-section="exercises">练习题</h2>
     <ol>
       <li>实现 <strong>top-k sampling</strong>：先 block-wide top-k（用堆），再 softmax 抽样。</li>
       <li>实现 <strong>top-p (nucleus)</strong>：sort + scan + 截断。</li>
@@ -137,8 +155,8 @@ __global__ void greedy_argmax(const float* logits, int* out, int V) {
     <h3>13.7.1 W4A16 量化 — LLM 推理头号加速武器</h3>
 
     <p>LLM decode 阶段瓶颈是<strong>权重的 HBM 读带宽</strong>（M=1 时 FLOPs 极少）。
-       Llama-7B fp16 权重 14 GB / A100 HBM 1.5 TB/s = 单步至少 9 ms。
-       把权重压成 INT4，HBM 读量降 4× → 单步 2-3 ms。这就是 W4A16（W=int4，A=fp16）。</p>
+       最低延迟可以先用 <code>weight_bytes / measured_HBM_bandwidth</code> 估算。
+       把权重从 fp16 压成 INT4，权重读量理论上降 4×；真实收益还要扣除 dequant、scale 读取、cache reuse 和 batch 复用。这就是 W4A16（W=int4，A=fp16）。</p>
 
     <table>
       <tr><th>算法</th><th>思路</th><th>精度损失</th><th>实现</th></tr>
@@ -162,7 +180,7 @@ __global__ void greedy_argmax(const float* logits, int* out, int V) {
     wmma::mma_sync(acc, A_frag, B_frag, acc);
 }</code></pre>
 
-    <p>典型实现：TensorRT-LLM <code>weight_only_gemm</code>，vLLM 的 Marlin kernel。Marlin 在 4090 上 7B decode 跑到 200+ tok/s，几乎打满 HBM 带宽。</p>
+    <p>典型实现：TensorRT-LLM <code>weight_only_gemm</code>，vLLM 的 Marlin kernel。实际 tokens/s 与 GPU、batch、上下文长度、group size 和调度器强相关；本教程不写死未经本仓 benchmark 验证的吞吐数字。</p>
 
     <h3>13.7.2 投机解码 (Speculative Decoding)</h3>
 
@@ -183,8 +201,8 @@ graph LR
 
     <p>关键洞察：</p>
     <ul>
-      <li>target model 一次 forward <strong>同时</strong>算 N 个位置 logits（沿 batch 维并行），<strong>跟单 token decode 相比只慢 1.2-1.5×</strong>（带宽差不多）</li>
-      <li>接受率 60-80% → 端到端 2-3× 加速</li>
+      <li>target model 一次 forward <strong>同时</strong>算 N 个位置 logits（沿 batch 维并行），verify 的额外成本要按 batch、KV 读和 draft 长度测量</li>
+      <li>端到端收益由接受率、draft 成本、verify batch 形状和调度器共同决定，不能只看论文平均值</li>
     </ul>
 
     <p>draft model 候选：</p>
@@ -215,7 +233,7 @@ __global__ void sample_kernel(float* logits, int V, float temp, int top_k, float
     *out_token = sample_from_dist(logits, cutoff, curand_uniform(&amp;s));
 }</code></pre>
 
-    <p>性能：完整 sampling ~50 μs (V=50K)，decode 总耗时占 1-2%。</p>
+    <p>性能：请用第 15 章的 <code>nsys</code>/<code>ncu</code> 流程在目标 GPU 上采集。记录项包括 vocab size、top-k/top-p、batch、sampler kernel latency 与 decode 总耗时占比。</p>
 
     <h3>13.7.4 KV cache 量化（int8 / fp8）</h3>
 
@@ -251,29 +269,29 @@ half k      = __int2half_rn(k_i8) * scale;</code></pre>
       <tr><td>Continuous batching</td><td>—</td><td>★★★★（吞吐）</td><td>难</td></tr>
       <tr><td>fused norm + QKV</td><td>★</td><td>★★</td><td>中</td></tr>
     </table>
-    <p>顺序建议：先用 vLLM/TRT-LLM 自动拿 80% 优化，再针对自己模型做 fp8 量化 / spec decoding 增量调优。</p>
+    <p>顺序建议：先用 vLLM/TRT-LLM 这类成熟引擎建立可用 baseline，再针对自己模型做 fp8 量化 / spec decoding 增量调优，并用同一套 trace 比较。</p>
 
     <h2 id="frontier">13.8 研究前沿（2025-2026）：EAGLE-3、Lookahead、KV 压缩、W4A4 / FP4</h2>
 
     <h3>13.8.1 投机解码 2024-2026 演进</h3>
 
     <table>
-      <tr><th>方法</th><th>原理</th><th>典型加速</th><th>实现成本</th></tr>
-      <tr><td>Vanilla SpecDec (2023)</td><td>独立小 draft model</td><td>2-3×</td><td>需训练 draft</td></tr>
-      <tr><td>Medusa（2024）</td><td>大模型加多个并行 head 直接预测后 N token</td><td>2-3×</td><td>微调 + head 训练</td></tr>
-      <tr><td><strong>EAGLE</strong>（ICML 2024）</td><td>用大模型 hidden state 作为 draft head 输入</td><td>3×</td><td>训练 draft head</td></tr>
-      <tr><td><strong>EAGLE-2</strong>（2024）</td><td>动态接受树, 不是固定 chain</td><td>~4×</td><td>同 EAGLE</td></tr>
-      <tr><td><strong>EAGLE-3</strong>（2025）</td><td>更深 draft head, 多层 hidden 输入</td><td>~5-6×</td><td>同 EAGLE</td></tr>
-      <tr><td><strong>Lookahead Decoding</strong>（Hao Zhang 团队 2024）</td><td>用 Jacobi 迭代 + n-gram cache, <strong>无需训练</strong></td><td>2-4×</td><td>0 训练</td></tr>
-      <tr><td><strong>Hydra</strong>（2024）</td><td>多 head 串行依赖, 比 Medusa 接受率高</td><td>~3-4×</td><td>训练</td></tr>
-      <tr><td><strong>ReDrafter</strong>（Apple 2024）</td><td>RNN draft + Top-K beam, 上线 LLM Engine</td><td>~3×</td><td>训练</td></tr>
+      <tr><th>方法</th><th>原理</th><th>复现指标</th><th>实现成本</th></tr>
+      <tr><td>Vanilla SpecDec (2023)</td><td>独立小 draft model</td><td>accept rate、draft cost、verify batch</td><td>需训练 draft</td></tr>
+      <tr><td>Medusa（2024）</td><td>大模型加多个并行 head 直接预测后 N token</td><td>head accuracy、树宽、verify cost</td><td>微调 + head 训练</td></tr>
+      <tr><td><strong>EAGLE</strong>（ICML 2024）</td><td>用大模型 hidden state 作为 draft head 输入</td><td>accept length、TPOT、batch 稳定性</td><td>训练 draft head</td></tr>
+      <tr><td><strong>EAGLE-2</strong>（2024）</td><td>动态接受树, 不是固定 chain</td><td>动态树分布、graph bucket 命中</td><td>同 EAGLE</td></tr>
+      <tr><td><strong>EAGLE-3</strong>（2025）</td><td>更深 draft head, 多层 hidden 输入</td><td>draft/verify 时间比</td><td>同 EAGLE</td></tr>
+      <tr><td><strong>Lookahead Decoding</strong>（Hao Zhang 团队 2024）</td><td>用 Jacobi 迭代 + n-gram cache, <strong>无需训练</strong></td><td>n-gram 命中、请求分布</td><td>0 训练</td></tr>
+      <tr><td><strong>Hydra</strong>（2024）</td><td>多 head 串行依赖, 比 Medusa 接受率高</td><td>候选树接受率</td><td>训练</td></tr>
+      <tr><td><strong>ReDrafter</strong>（Apple 2024）</td><td>RNN draft + Top-K beam, 上线 LLM Engine</td><td>beam 宽度、额外状态成本</td><td>训练</td></tr>
     </table>
 
     <p><strong>2026 工业现实</strong>：</p>
     <ul>
       <li>vLLM / TRT-LLM 默认开 <strong>EAGLE-2 / Medusa-2</strong></li>
       <li>不愿意训 draft 的接 <strong>Lookahead</strong>（n-gram 命中率随 prompt 类型变化大）</li>
-      <li>Reasoning 模型（o1/R1）由于 thinking 重复模式多，<strong>Lookahead 收益尤其大</strong>（n-gram 命中 50%+）</li>
+      <li>Reasoning 模型的 thinking 是否有高重复率，要用真实 prompt trace 统计 n-gram 命中，而不是假设固定收益</li>
     </ul>
 
     <h3>13.8.2 KV cache 压缩前沿（2024-2026）</h3>
@@ -281,17 +299,17 @@ half k      = __int2half_rn(k_i8) * scale;</code></pre>
     <p>除了 13.7.4 的量化路线，2024-2026 出现了大量"丢 token"型压缩：</p>
 
     <table>
-      <tr><th>方法</th><th>核心想法</th><th>压缩比</th><th>精度损失</th></tr>
-      <tr><td><strong>StreamingLLM</strong>（ICLR 2024）</td><td>保留 sink token + 最近 W token</td><td>10-50×</td><td>无损（短 attention）</td></tr>
-      <tr><td><strong>H2O (Heavy-Hitter Oracle)</strong></td><td>累计 attention score 高的 token 留</td><td>5-10×</td><td>&lt; 1 PPL</td></tr>
-      <tr><td><strong>SnapKV</strong>（NeurIPS 2024）</td><td>每层独立选 K/V 保留</td><td>5-10×</td><td>&lt; 0.5 PPL</td></tr>
-      <tr><td><strong>KIVI</strong>（ICML 2024）</td><td>K per-channel 量化, V per-token</td><td>4×（int2）</td><td>~0.3 PPL</td></tr>
-      <tr><td><strong>KV-Quant</strong></td><td>非均匀量化 + outlier 单独保留</td><td>4-8×</td><td>~0.5 PPL</td></tr>
+      <tr><th>方法</th><th>核心想法</th><th>节省来源</th><th>复现指标</th></tr>
+      <tr><td><strong>StreamingLLM</strong>（ICLR 2024）</td><td>保留 sink token + 最近 W token</td><td>保留 token 数下降</td><td>长上下文任务准确率 / PPL</td></tr>
+      <tr><td><strong>H2O (Heavy-Hitter Oracle)</strong></td><td>累计 attention score 高的 token 留</td><td>稀疏保留历史 KV</td><td>attention score 统计成本 / PPL</td></tr>
+      <tr><td><strong>SnapKV</strong>（NeurIPS 2024）</td><td>每层独立选 K/V 保留</td><td>层级选择性保留</td><td>每层保留率 / 召回质量</td></tr>
+      <tr><td><strong>KIVI</strong>（ICML 2024）</td><td>K per-channel 量化, V per-token</td><td>KV dtype 降字节</td><td>量化误差 / PPL / kernel 成本</td></tr>
+      <tr><td><strong>KV-Quant</strong></td><td>非均匀量化 + outlier 单独保留</td><td>低 bit + outlier 路径</td><td>outlier 比例 / dequant 成本</td></tr>
       <tr><td><strong>Quest</strong>（ICLR 2025）</td><td>查询时 page-level 选 top-k 块</td><td>取决于 sparsity</td><td>近无损</td></tr>
-      <tr><td><strong>L2Compress / MiniCache</strong></td><td>跨层 KV 合并</td><td>2-4×</td><td>~0.5 PPL</td></tr>
+      <tr><td><strong>L2Compress / MiniCache</strong></td><td>跨层 KV 合并</td><td>跨层冗余下降</td><td>层间共享策略 / PPL</td></tr>
     </table>
 
-    <p>组合：<strong>MLA + fp8 KV + SnapKV / Quest</strong> 是 DeepSeek-V3 / Kimi 等的工业实践，长 context 时 KV 显存从 GB 级降到几十 MB。</p>
+    <p>组合：<strong>MLA + fp8 KV + SnapKV / Quest</strong> 是 DeepSeek-V3 / Kimi 等方向的工业实践。长 context 的 KV 显存节省要按模型层数、head_dim、保留 token 数和精度策略逐项测算。</p>
 
     <h3>13.8.3 W4A4 / NVFP4 — 极致量化（2024-2026）</h3>
 
@@ -354,20 +372,20 @@ half k      = __int2half_rn(k_i8) * scale;</code></pre>
     <h3>13.8.7 2026 LLM 算子优化总览</h3>
 
     <table>
-      <tr><th>技术</th><th>对 7B fp16 baseline 提升</th></tr>
-      <tr><td>FA v3 + Hopper</td><td>2-3×</td></tr>
-      <tr><td>NVFP4 + Blackwell</td><td>再 4-6×</td></tr>
-      <tr><td>MLA（如果模型用）</td><td>KV 显存 7×, batch 也大 7×</td></tr>
-      <tr><td>EAGLE-3</td><td>5-6×（decode）</td></tr>
-      <tr><td>Lookahead decoding</td><td>2-4×（无训练）</td></tr>
-      <tr><td>PagedAttention + RadixAttention</td><td>1.5-3× 吞吐</td></tr>
-      <tr><td>Chunked prefill</td><td>~1.5× latency</td></tr>
-      <tr><td>Disaggregated serving</td><td>~1.5× tokens/$</td></tr>
+      <tr><th>技术</th><th>主要改善项</th></tr>
+      <tr><td>FA v3 + Hopper</td><td>prefill attention 的 Tensor pipe / TMA pipeline</td></tr>
+      <tr><td>NVFP4 + Blackwell</td><td>低精度 GEMM、权重/激活字节和 scale 管理</td></tr>
+      <tr><td>MLA（如果模型用）</td><td>KV cache 结构性压缩，提升可承载 batch/context</td></tr>
+      <tr><td>EAGLE-3</td><td>decode 接受长度与 verify batch 效率</td></tr>
+      <tr><td>Lookahead decoding</td><td>无需训练的 n-gram / Jacobi 候选复用</td></tr>
+      <tr><td>PagedAttention + RadixAttention</td><td>KV pool 利用率与前缀复用</td></tr>
+      <tr><td>Chunked prefill</td><td>TTFT、队列公平性和 prefill/decode 混排</td></tr>
+      <tr><td>Disaggregated serving</td><td>prefill/decode 资源分离后的集群利用率</td></tr>
     </table>
 
-    <p><strong>所有技术叠加</strong>：相比 2023 baseline，2026 LLM 推理性价比提升 ~50-100×。这就是为什么 LLM 服务价格在两年内能降 100×（GPT-3.5 → DeepSeek-V3 同等性能 API 价格差 100 倍）。</p>
+    <p><strong>不要把单项收益直接相乘</strong>：很多技术优化的是同一段瓶颈，叠加后会互相稀释。工业评估应以固定模型、固定 SLO、固定硬件的 tokens/$、TTFT、TPOT 和 p99 为准。</p>
 
-    <h2>13.9 常见坑</h2>
+    <h2 data-section="pitfalls">常见坑</h2>
     <ul>
       <li>RoPE pair 索引写错（<code>i + half</code> 和 <code>i</code> 颠倒）→ Q/K 一致地坏，模型仍能跑但精度差</li>
       <li>KV cache 越界写（t_pos &gt; T_max）→ illegal memory access</li>
@@ -382,6 +400,283 @@ half k      = __int2half_rn(k_i8) * scale;</code></pre>
       <li>YaRN 配置忘了应用到 model 加载时, 只在 inference 阶段调 base → RoPE 实际没变</li>
       <li>BitDelta 用错 base model 版本（如 Llama-2 vs Llama-2-chat） → 解出来全是噪声</li>
     </ul>
+    <h2 id="official-guide">13.10 CUDA 官方手册精讲（Programming Guide v13.1）</h2>
+        <p class="chapter-meta-sub">__sincosf / __half2 / KV layout / cuRAND / cudaMallocAsync</p>
+        <div class="callout research">
+          <strong>本节定位</strong>：把 NVIDIA 官方
+          <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/" target="_blank">CUDA Programming Guide v13.1</a>
+          （638 页）里和本章直接相关的硬核细节抽出来——概念、API、踩坑点、版本兼容性——
+          让你不必通读官方手册也能掌握本章主题的"标准答案"。每一节末尾给出对应的 PDF 章节号方便回查。
+        </div>
+
+    <h3>RoPE 工程提速：__sincosf 取代 sinf/cosf</h3>
+
+    <p>原版 <code>cosf</code> / <code>sinf</code> 走的是 CUDA 数学库的 IEEE 精度路径，单次调用展开为
+       ~20+ SASS 指令；而 device intrinsic <code>__sincosf(x, &amp;s, &amp;c)</code>
+       一次调用同时算出 sin/cos，只用 SFU（Special Function Unit）路径。
+       对 RoPE 这种<strong>每元素一次三角函数</strong>的算子，通常值得替换后用 SASS 和 benchmark 复核。</p>
+
+    <p>CUDA Programming Guide §5.5.9.2 给出的 ULP 误差：</p>
+    <table>
+      <tr><th>函数</th><th>最大 ULP 误差</th><th>验证项</th></tr>
+      <tr><td><code>__sinf(x)</code></td><td>2<sup>-21.41</sup> abs（x ∈ [-π, π]）</td><td>SASS 指令数 + TODO(on GPU)</td></tr>
+      <tr><td><code>__cosf(x)</code></td><td>同上</td><td>SASS 指令数 + TODO(on GPU)</td></tr>
+      <tr><td><code>__sincosf(x, sp, cp)</code></td><td>同上, 但一次调用</td><td>SASS 指令数 + TODO(on GPU)</td></tr>
+      <tr><td><code>__expf(x)</code></td><td>2 + ⌊|1.173·x|⌋</td><td>SASS 指令数 + TODO(on GPU)</td></tr>
+      <tr><td><code>__fdividef(x, y)</code></td><td>2 ULP（|y| ∈ [2<sup>-126</sup>, 2<sup>126</sup>]）</td><td>SASS 指令数 + TODO(on GPU)</td></tr>
+    </table>
+
+    <p>改写后的 RoPE：</p>
+    <pre><code class="language-cpp">__global__ void rope_inplace_fast(float* x, int T, int D, float base) {
+        int t = blockIdx.x;
+        int i = threadIdx.x;
+        int half = D / 2;
+        // __powf uses the fast-math path; verify accuracy before replacing powf.
+        float theta = float(t) * __powf(base, -float(2*i) / float(D));
+        float s, c;
+        __sincosf(theta, &amp;s, &amp;c);          // 一次 SFU 调用
+        float x0 = x[t*D + i];
+        float x1 = x[t*D + i + half];
+        x[t*D + i       ] = x0 * c - x1 * s;
+        x[t*D + i + half] = x0 * s + x1 * c;
+    }</code></pre>
+
+    <p>注意点：</p>
+    <ul>
+      <li>编译时也可以加 <code>--use_fast_math</code>，nvcc 会自动把
+          <code>sinf/cosf/expf/powf/tanhf/log*f</code> 等替换成 intrinsic（见
+          Programming Guide §5.5.9.3 Table 59）。<strong>但全工程开启可能影响 LayerNorm 等数值敏感算子</strong>，
+          生产 LLM kernel 普遍只在 RoPE / SwiGLU / softmax 等场景手写 intrinsic。</li>
+      <li>RoPE 的 base 是常数（如 10000 或 500000），<code>__powf(base, -2i/D)</code> 可以预计算到
+          <strong>cos/sin LUT</strong>（典型 shape <code>(T_max, D/2)</code>）一次性放显存，
+          decode 每步直接 lookup。这是 vLLM / TRT-LLM 的实际做法。</li>
+    </ul>
+
+
+    <h3>SwiGLU 用 __half2 打包加速 (2 元素 / 指令)</h3>
+
+    <p>Llama / Qwen 等模型 FFN 走 fp16 / bf16 路径。Hopper 之前的硬件没有原生
+       fp16-vector ALU，但 <code>__half2</code>（CUDA Math API 提供）<strong>把两个 fp16 打包到 32-bit 寄存器</strong>，
+       一条 PTX 指令一次算两个元素：HBM 读带宽利用率 +100%、寄存器压力 -50%。</p>
+
+    <pre><code class="language-cpp">#include &lt;cuda_fp16.h&gt;
+
+    __device__ __forceinline__ __half2 silu2(__half2 v) {
+        // SiLU(x) = x / (1 + exp(-x))
+        // hexp2 + h2div + h2add  (HW 加速; sm_53+)
+        __half2 one  = __float2half2_rn(1.0f);
+        __half2 neg  = __hneg2(v);
+        __half2 e    = h2exp(neg);                  // 包含 __hexp on each lane
+        __half2 den  = __hadd2(one, e);
+        return __h2div(v, den);
+    }
+
+    __global__ void swiglu_fp16(const __half2* G, const __half2* U,
+                                __half2* O, int n_pairs) {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i &gt;= n_pairs) return;
+        __half2 g = G[i], u = U[i];
+        O[i] = __hmul2(silu2(g), u);                // 一条 HMMA-style mul, 2 元素
+    }</code></pre>
+
+    <p>调用端 launch 时 n_pairs = N / 2，原始 N 个 fp16 元素以 <code>__half2*</code> 重新解释即可。</p>
+
+    <p>更激进的写法（compute capability 8.x+）：</p>
+    <ul>
+      <li>用 <code>__nv_bfloat162</code>（<code>cuda_bf16.h</code>）做 bf16 路径——Llama 训练用 bf16 保留 fp32 动态范围</li>
+      <li>用 <code>__hexp2</code> / <code>__hcos2</code> 等 native fp16 intrinsic（精度低于 fp32 intrinsic 但单指令）</li>
+      <li>Hopper（sm_90）+ 提供 <strong>FP8 (E4M3/E5M2)</strong> 类型 <code>__nv_fp8x2_e4m3</code>，吞吐再翻倍</li>
+    </ul>
+
+    <p>陷阱：</p>
+    <ul>
+      <li>fp16 表达范围只到 65504；<strong>SiLU 在 |x| &gt; 16 时 exp 溢出</strong>。Llama 训练通常先 LayerNorm
+          把激活拉回 [-5, 5]，但 fine-tune 模型如果 LN 学坏会让 SwiGLU 溢出，输出 NaN。
+          Production kernel 会加 <code>__hmax2(v, __float2half2_rn(-80.f))</code> 这种 clamp。</li>
+      <li><code>__half2</code> 要求张量基地址按 4-byte（2 个 fp16）对齐——Llama hidden_size 通常是 256 / 512，天然对齐。</li>
+    </ul>
+
+
+    <h3>KV Cache 三种内存布局 (BSHD / BHSD / Paged) 对比</h3>
+
+    <p>同样的 4-D 张量 <code>(Batch, Heads, Seq, Dim)</code>，存储 stride 不同会导致 attention
+       kernel 的访存模式完全不一样。三个主流 layout：</p>
+
+    <table>
+      <tr><th>Layout</th><th>Stride (低 → 高)</th><th>谁在用</th><th>优势</th><th>劣势</th></tr>
+      <tr><td><strong>BSHD</strong></td><td>D, H, S, B</td><td>HuggingFace Transformers</td><td>append 新 token 简单（沿 S 维 contiguous）</td><td>每 head 跨 S 维访存不连续</td></tr>
+      <tr><td><strong>BHSD</strong></td><td>D, S, H, B</td><td>FasterTransformer, FlashAttention</td><td>attention QK<sup>T</sup> 沿 S 维 coalesced</td><td>append 时跨 head 写散</td></tr>
+      <tr><td><strong>Paged</strong></td><td>页内 BHSD, 页表跳转</td><td>vLLM (PagedAttention)</td><td>变长序列零碎片</td><td>kernel 一层间接寻址</td></tr>
+    </table>
+
+    <h4>(1) 朴素 BHSD append</h4>
+
+    <pre><code class="language-cpp">// K_cache shape (B, H, T_max, D), row-major BHSD
+    // append 第 t_pos 步的 K_new shape (B, H, D)
+    __global__ void append_kv_bhsd(const __half* K_new, __half* K_cache,
+                                    int B, int H, int T_max, int D, int t_pos) {
+        int b = blockIdx.z;
+        int h = blockIdx.y;
+        int d = blockIdx.x * blockDim.x + threadIdx.x;
+        if (d &gt;= D) return;
+        int dst = ((b * H + h) * T_max + t_pos) * D + d;
+        int src = (b * H + h) * D + d;
+        K_cache[dst] = K_new[src];
+    }</code></pre>
+
+    <p>K_cache 显存预分配 <code>B*H*T_max*D*sizeof(half)</code>。如果 batch 中真实序列长度差异
+       大（比如 chat 场景，prompt 16 token 到 4K token 都有），<strong>预分配 T_max 会浪费 90%+ 显存</strong>。
+       这就是 vLLM 提出 PagedAttention 的动机。</p>
+
+    <h4>(2) Paged 布局 — 仿 OS 虚拟内存</h4>
+
+    <pre><code class="language-cpp">// K_pool: (n_pages, page_size, H, D), 全局物理页池
+    // block_table: (n_req, max_pages_per_req)  逻辑页 -&gt; 物理页
+    __device__ __half* k_at(int req_id, int t_pos,
+                             const __half* K_pool, const int* block_table,
+                             int page_size, int H, int D) {
+        int logical_page = t_pos / page_size;
+        int offset_in_page = t_pos % page_size;
+        int phys_page = block_table[req_id * MAX_PAGES + logical_page];
+        return (__half*)K_pool + (((size_t)phys_page * page_size + offset_in_page) * H * D);
+    }</code></pre>
+
+    <p>典型 page_size = 16 token（vLLM 默认）。优势：</p>
+    <ul>
+      <li>每请求只 alloc 需要的 page 数，显著降低按 <code>T_max</code> 预分配造成的内部碎片</li>
+      <li>多请求可以共享 prefix page（system prompt 等），即 <strong>prefix caching</strong></li>
+      <li>请求结束页可立即回收，supporting <strong>continuous batching</strong></li>
+    </ul>
+
+    <p>代价：attention kernel 每访问一个 (b, t, h, d) 元素要先查 block_table，多一层间接寻址；
+       FlashAttention v2.4+ 的 paged kernel 把 block_table 缓存到 shared memory 摊平开销。</p>
+
+
+    <h3>采样工程：cuRAND Philox + warp-level reduce</h3>
+
+    <p>生产 sampler 必须满足三个性质：(1) 可复现（同 seed 同输出），(2) 一次启动多请求并行采样不串扰，
+       (3) latency 需要足够低，不能盖过 sampler 本身。cuRAND 的 <code>curandStatePhilox4_32_10_t</code> 是常用选择：
+       <strong>无状态、counter-based、单线程一次产 4 个 uniform 数</strong>，特别适合 LLM 大 batch 解码。</p>
+
+    <pre><code class="language-cpp">#include &lt;curand_kernel.h&gt;
+
+    // 一个请求一个 state, 跨步骤增 counter
+    __device__ float draw_uniform(curandStatePhilox4_32_10_t* st) {
+        return curand_uniform(st);   // 单次调用 1 个 [0, 1) float
+    }
+
+    __global__ void sample_topp_kernel(const float* sorted_probs,   // 已 softmax 排过序
+                                        const int*   sorted_idx,
+                                        int V, float top_p,
+                                        uint64_t seed, uint64_t step,
+                                        int req_id, int* out_token) {
+        extern __shared__ float scan[];
+
+        // 1) 初始化此请求此步骤的 Philox state
+        curandStatePhilox4_32_10_t state;
+        curand_init(/*seed=*/seed, /*subseq=*/req_id, /*offset=*/step, &amp;state);
+
+        // 2) block-wide inclusive scan 找 top-p 截断点 (Ch7 模板)
+        //    cum_p[V] 累计概率
+        block_inclusive_scan(sorted_probs, scan, V);
+
+        // 3) lane 0 取一个 [0, 1) 样本, broadcast
+        float r = 0.f;
+        if (threadIdx.x == 0) r = curand_uniform(&amp;state);
+        r = __shfl_sync(0xFFFFFFFFu, r, 0);
+
+        // 4) 二分找 r 落在 scan[] 哪个 bucket; 注意截断到 cum_p &lt;= top_p
+        //    简化版: 每线程 stride 扫一遍, atomicMin 记录命中 index
+        __shared__ int hit;
+        if (threadIdx.x == 0) hit = V - 1;
+        __syncthreads();
+        float r_scaled = r * min(scan[V - 1], top_p);
+        for (int i = threadIdx.x; i &lt; V; i += blockDim.x) {
+            if (scan[i] &gt;= r_scaled) atomicMin(&amp;hit, i);
+        }
+        __syncthreads();
+        if (threadIdx.x == 0) *out_token = sorted_idx[hit];
+    }</code></pre>
+
+    <p>三个关键工程点：</p>
+    <ul>
+      <li><strong>Philox state 不要每步重 init</strong>：用 <code>(seed, req_id, step)</code> 三元组，
+          <em>同 seed 同 req_id 重跑</em> 严格相同；<em>不同 req_id</em> 子序列独立。</li>
+      <li><strong>scan 用 warp shuffle 加速</strong>：Programming Guide §5.4.6.5 warp shuffle
+          (<code>__shfl_up_sync</code>, <code>__shfl_xor_sync</code>) 用于 prefix scan
+          可避免 shared memory bank conflict；收益用 sampler benchmark 记录。</li>
+      <li><strong>compute_80+ 用 warp reduce</strong>：找 argmax 时
+          <code>__reduce_max_sync(0xFFFFFFFFu, val)</code>（§5.4.6.4）单指令完成 warp 内 max，
+          原来要 5 步 shuffle。</li>
+    </ul>
+
+    <pre><code class="language-cpp">// Hopper / Ampere 上的 fast argmax
+    __device__ int warp_argmax(float val, int idx) {
+        // 把 (val, idx) 编码到 uint64 高低位
+        uint64_t pack = (uint64_t(__float_as_uint(val)) &lt;&lt; 32) | unsigned(idx);
+        // 注意: __reduce_max_sync 仅支持 unsigned/int, 这里走手写 shuffle
+        for (int off = 16; off &gt; 0; off /= 2) {
+            uint64_t other = __shfl_xor_sync(0xFFFFFFFFu, pack, off);
+            if (other &gt; pack) pack = other;
+        }
+        return int(pack &amp; 0xFFFFFFFFu);
+    }</code></pre>
+
+    <p><strong>性能数据采集表</strong>（V=50257, 单请求；需在目标 GPU 上实测）：</p>
+    <table>
+      <tr><th>实现</th><th>latency</th><th>备注</th></tr>
+      <tr><td>朴素 thrust::sort + scan</td><td>TODO(on GPU)</td><td>记录是否有 per-call malloc</td></tr>
+      <tr><td>radix top-256 + block scan</td><td>TODO(on GPU)</td><td>记录 top-k/top-p 参数</td></tr>
+      <tr><td>radix top-256 + warp scan + Philox</td><td>TODO(on GPU)</td><td>记录随机数 state 初始化方式</td></tr>
+      <tr><td>fused with last logit GEMV</td><td>TODO(on GPU)</td><td>记录是否减少一次 HBM 读写</td></tr>
+    </table>
+
+
+    <h3>cudaMallocAsync — LLM 推理的零开销 allocator</h3>
+
+    <p>朴素 LLM 服务在请求到来时 <code>cudaMalloc</code> 一块 KV cache，请求结束 <code>cudaFree</code>。
+       这俩调用是<strong>同步、跨进程串行化的</strong>，在高 QPS 服务里会放大尾延迟；应该离线固定或启动时设置。</p>
+
+    <p>CUDA 11.2+ 引入 <strong>stream-ordered allocator</strong> 解决这个问题：</p>
+
+    <pre><code class="language-cpp">// 主线程一次性创建 pool, 调好上限
+    cudaMemPool_t pool;
+    cudaDeviceGetDefaultMemPool(&amp;pool, 0);
+    size_t threshold = size_t(40) &lt;&lt; 30;  // 40 GB
+    cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &amp;threshold);
+
+    // 每请求所在 stream 上 allocate, 不会阻塞
+    void* kv;
+    cudaMallocAsync(&amp;kv, kv_bytes, stream);
+    // ... decode_step_kernel<<<..., stream>>>(kv, ...);
+    cudaFreeAsync(kv, stream);   // 还是非阻塞, GPU 跑完才回收</code></pre>
+
+    <p>关键好处：</p>
+    <ul>
+      <li><strong>0 同步</strong>：alloc/free 走 stream，跟 kernel 同队列，不戳 CPU↔GPU</li>
+      <li><strong>页缓存复用</strong>：pool 内部按 size class 缓存；典型 LLM 解码 KV 都是同一尺寸，alloc 几乎 0 开销</li>
+      <li><strong>跨 stream 共享</strong>：用 <code>cudaMemPoolSetAccess</code> 给其他 GPU/stream 授权即可远程释放</li>
+      <li>配合 <code>cudaMemPoolAttrReleaseThreshold</code> 控制上限，pool 一旦超阈值才真还给驱动</li>
+    </ul>
+
+    <p>vLLM / SGLang 这类推理框架会避免在 hot path 使用同步分配。实际 p99 改善幅度必须用目标 workload 压测确认，记录 QPS、batch 分布、KV 分配大小和 allocator 配置。</p>
+
+    <h4>Per-request 显存与 cudaStreamAttachMemAsync</h4>
+
+    <p>多租户场景下，多个请求共享 GPU。要保证某请求结束后 <strong>它的 KV 立即被回收给同 stream</strong>，
+       而不是等 pool flush，可用：</p>
+
+    <pre><code class="language-cpp">// 把 KV 标记成仅 stream 内可见
+    cudaStreamAttachMemAsync(req_stream, kv, 0, cudaMemAttachSingle);
+    // ... decode ...
+    cudaFreeAsync(kv, req_stream);  // stream 完成立即回收</code></pre>
+
+    <p>NVIDIA 官方 deep learning examples 也用同一招做 batch 异构调度，可参考 §5.2.3 的
+       <code>CUDA_DEVICE_MAX_CONNECTIONS</code> 环境变量来调整并发 stream 数。</p>
+
+
+    <h2 data-section="next">下一章导览</h2>
+    <p>下一章会把这些零件与前面手写的 CUDA kernel 串成 GPT-2 small 教学推理程序，并明确它与生产引擎之间的差距。</p>
 
     <nav class="chapter-nav">
       <a class="prev" href="../ch12-flashattn/index.html"><span class="label">上一章</span>← 12 · FlashAttention</a>

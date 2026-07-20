@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 实现不物化 T×T 矩阵的教学版 FlashAttention v1
+ * 参数: T=33, D=32（源码内）
+ * 预期输出: FlashAttention 与 CPU attention allclose PASS
+ * 对应 HTML 锚点: docs/ch12-flashattn/index.html#code
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // flash_attn_v1.cu — single-head FlashAttention v1 in fp32 (教学版).
 //
@@ -33,7 +40,7 @@
 
 constexpr int Br = 64;   // Q tile rows
 constexpr int Bc = 64;   // K/V tile rows
-constexpr int Dm = 64;   // head dim (固定方便教学)
+constexpr int Dm = 32;   // head dim (固定方便教学)
 
 __global__ void flash_attn_v1_kernel(const float* Q, const float* K, const float* V,
                                      float* O, int T, float scale, bool causal) {
@@ -92,6 +99,7 @@ __global__ void flash_attn_v1_kernel(const float* Q, const float* K, const float
                 float s = 0.f;
                 for (int d = 0; d < Dm; ++d) s += Qs[tid][d] * Ks[j][d];
                 s *= scale;
+                if (kj >= T) s = -1e30f;
                 if (causal && kj > qi) s = -1e30f;
                 Ss[tid][j] = s;
             }
@@ -137,8 +145,7 @@ __global__ void flash_attn_v1_kernel(const float* Q, const float* K, const float
 }
 
 int main(int argc, char** argv) {
-    int T = arg_int(argc, argv, "T", 256);
-    if (T % Br) { std::printf("T must be multiple of Br=%d\n", Br); return 1; }
+    int T = arg_int(argc, argv, "T", 33);
     bool causal = true;
 
     auto hQ = make_random(T * Dm, 1);
@@ -152,7 +159,7 @@ int main(int argc, char** argv) {
     dV.copy_from_host(hV.data());
 
     float scale = 1.f / std::sqrt(float(Dm));
-    int nblocks = T / Br;
+    int nblocks = (T + Br - 1) / Br;
 
     GpuTimer t; t.start();
     flash_attn_v1_kernel<<<nblocks, 256>>>(dQ.ptr, dK.ptr, dV.ptr, dO.ptr, T, scale, causal);

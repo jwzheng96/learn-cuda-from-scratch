@@ -11,3 +11,8 @@ make ARCH=sm_80 run
 ```
 
 教程: [`docs/ch10-softmax/index.html`](../../docs/ch10-softmax/index.html)
+
+## 练习
+
+- `01_masked_softmax_starter.cu`：补全 causal mask 和有效列归一化。
+- `01_masked_softmax_solution.cu`：验证 CPU reference 与每行概率和。

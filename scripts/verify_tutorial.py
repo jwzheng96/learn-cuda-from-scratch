@@ -431,6 +431,28 @@ def check_readmes(
             )
             continue
         text = readme.read_text(encoding="utf-8")
+        exercises = code_dir / "exercises"
+        starters = (
+            sorted(exercises.glob("*_starter.cu"))
+            if exercises.is_dir()
+            else []
+        )
+        matched_pairs = [
+            starter
+            for starter in starters
+            if starter.with_name(
+                starter.name.replace("_starter.cu", "_solution.cu")
+            ).is_file()
+        ]
+        if not matched_pairs:
+            diagnostics.append(
+                Diagnostic(
+                    relative,
+                    1,
+                    "README_EXERCISE_PAIR",
+                    "chapter needs at least one matched _starter.cu/_solution.cu pair",
+                )
+            )
         for source in sorted(code_dir.rglob("*.cu")):
             if f"`{source.name}`" not in text:
                 diagnostics.append(
@@ -586,7 +608,11 @@ def check_cuda(
             for line_number, line in enumerate(lines, start=1):
                 for match in CUDA_CALL.finditer(line):
                     prefix = line[: match.start()]
-                    if prefix.rfind("CUDA_CHECK(") < 0:
+                    wrapped = (
+                        prefix.rfind("CUDA_CHECK(") >= 0
+                        or prefix.rfind("CUDA_CHECK_NOEXCEPT(") >= 0
+                    )
+                    if not wrapped:
                         diagnostics.append(
                             Diagnostic(
                                 relative,
@@ -597,17 +623,39 @@ def check_cuda(
                         )
                 if "<<<" not in line:
                     continue
-                if "KERNEL_CHECK()" in line.split(">>>", 1)[-1]:
+                launch_end = line_number - 1
+                launch_text = line
+                while (
+                    launch_end + 1 < len(lines)
+                    and (
+                        ">>>" not in launch_text
+                        or ";" not in launch_text.split(">>>", 1)[-1]
+                    )
+                ):
+                    launch_end += 1
+                    launch_text += "\n" + lines[launch_end]
+                launch_tail = (
+                    launch_text.split(">>>", 1)[-1]
+                    if ">>>" in launch_text
+                    else ""
+                )
+                if (
+                    "KERNEL_CHECK()" in launch_tail
+                    or "KERNEL_CHECK_ASYNC()" in launch_tail
+                ):
                     continue
                 next_statement = ""
-                next_line = line_number
-                for candidate_number in range(line_number, len(lines)):
+                next_line = launch_end + 1
+                for candidate_number in range(launch_end + 1, len(lines)):
                     candidate = lines[candidate_number].strip()
                     if candidate:
                         next_statement = candidate
                         next_line = candidate_number + 1
                         break
-                if "KERNEL_CHECK()" not in next_statement:
+                if (
+                    "KERNEL_CHECK()" not in next_statement
+                    and "KERNEL_CHECK_ASYNC()" not in next_statement
+                ):
                     diagnostics.append(
                         Diagnostic(
                             relative,

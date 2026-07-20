@@ -1,3 +1,10 @@
+/*
+ * 学习目标: 比较一线程一元素与 grid-stride vector add
+ * 参数: --N=4194304 --block=256
+ * 预期输出: 两种 vector add 均 CPU/GPU allclose PASS
+ * 对应 HTML 锚点: docs/ch03-threads/index.html#vec-add
+ * 硬件要求: CUDA 12.4+, sm_75+, 1 GPU
+ */
 // =============================================================================
 // vec_add.cu — canonical 1D vector addition with proper bounds check.
 //
